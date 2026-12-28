@@ -89,7 +89,7 @@ document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !S.tour 
 /* =================== routing & data =================== */
 function route(){
   let h = (location.hash || "").replace("#", ""); if (h === "history") h = "progress";
-  const v = ["today", "plan", "progress", "awards", "data"].includes(h) ? h : "today", changed = v !== S.view;
+  const v = ["today", "plan", "progress", "awards", "data", "build"].includes(h) ? h : "today", changed = v !== S.view;
   S.view = v; render();
   if (changed && !RM){ main.classList.add("enter"); setTimeout(() => main.classList.remove("enter"), 450); scrollTo(0, 0); }
 }
@@ -108,6 +108,8 @@ async function init(){
   db.doc("metrics/weight").onSnapshot(s => { const d = s.exists ? s.data() : null; S.weight = Object.assign({}, (d && d.e) || {}); S.rev++; softRender(); }, () => {});
   db.doc("prefs/ex").onSnapshot(s => { S.prefs = s.exists ? Object.assign({}, s.data()) : {}; S.rev++; softRender(); }, () => {});
   db.doc("overrides/machines").onSnapshot(s => { S.mach = s.exists ? Object.assign({}, s.data()) : {}; S.rev++; softRender(); }, () => {});
+  db.doc("overrides/own").onSnapshot(s => { S.own = (s.exists && s.data().defs) || {}; S.rev++; softRender(); }, () => {});
+  db.doc("overrides/week").onSnapshot(s => { S.week = s.exists ? Object.assign({}, s.data()) : {}; S.rev++; softRender(); }, () => {});
   db.doc("brain/main").onSnapshot(s => { S.brain = s.exists ? Object.assign({}, s.data()) : {}; S.rev++; softRender(); }, () => {});
   db.doc("metrics/morning").onSnapshot(s => { const d = s.exists ? s.data() : null; S.morning = Object.assign({}, (d && d.e) || {}); S.rev++; softRender(); }, () => {});
   db.doc("metrics/habits").onSnapshot(s => { const d = s.exists ? s.data() : null; S.habits = Object.assign({}, (d && d.e) || {}); softRender(); }, () => {});
@@ -164,7 +166,7 @@ function upsertLocal(w){ const c = JSON.parse(JSON.stringify(w)), i = S.sessions
 
 /* =================== training logic =================== */
 const GROUPS = ["legs", "chest", "back", "shoulders", "arms", "abs"];
-const WK = w => (P() && P().workouts && P().workouts[w]) || window.ZT_LIB.workouts[w] || window.ZT_LIB.girl[w] || {};
+const WK = w => isOwn(w) ? ownWK(w) : (P() && P().workouts && P().workouts[w]) || window.ZT_LIB.workouts[w] || window.ZT_LIB.girl[w] || {};
 const wkName = w => WK(w).name || w;
 const exOf = k => (P() && P().exercises && P().exercises[k]) || {name:k, presc:{}};
 const presc = (e, m) => (e.presc || {})[m] || {sets:3, min:8, max:12};
@@ -728,7 +730,7 @@ function saveWeightVal(v){
 
 /* =================== render =================== */
 function render(){
-  document.body.classList.toggle("inw", !!(S.work && S.inW));
+  document.body.classList.toggle("inw", !!(S.work && S.inW)); document.body.classList.toggle("inb", S.view === "build" && !(S.work && S.inW));
   document.querySelectorAll("nav.tab a").forEach(a => a.setAttribute("aria-current", a.dataset.tab === S.view ? "page" : "false"));
   main.className = "";
   if (S.noDb){ main.innerHTML = `<div class="card empty"><h3>Телефон не дає зберігати записи</h3><p class="muted">Так буває в приватному вікні або коли бракує місця. Відкрий додаток у звичайному вікні Safari чи Chrome і спробуй ще раз.</p><button class="btn" data-act="reload" type="button">Оновити сторінку</button></div>`; return; }
@@ -736,7 +738,7 @@ function render(){
   const onb = !!S.onb || !P(); document.body.classList.toggle("onbd", onb);
   if (onb){ main.innerHTML = viewOnb(); S.rendered = true; return; }
   if (S.work && S.inW) main.innerHTML = viewWorkout();
-  else { main.className = "g2"; main.innerHTML = S.view === "plan" ? viewPlan() : S.view === "progress" ? viewProgress() : S.view === "awards" ? viewAwards() : S.view === "data" ? viewData() : viewToday(); }
+  else { main.className = "g2"; main.innerHTML = S.view === "build" ? viewBuild() : S.view === "plan" ? viewPlan() : S.view === "progress" ? viewProgress() : S.view === "awards" ? viewAwards() : S.view === "data" ? viewData() : viewToday(); }
   S.rendered = true; renderDock(); watchFigs(); saveUI(); tourMaybe();
 }
 const exRow = (k, m, tag) => { const e = exOf(k); return `<button class="exrow" data-act="ex" data-k="${esc(k)}" type="button">${figSVG(k, "mini", false)}<span><b>${esc(e.name)}</b><span>${esc(e.muscles || "")}</span></span><span class="t">${tag != null ? tag : esc(presTxt(e, m))}</span></button>`; };
@@ -749,10 +751,10 @@ function monthCard(st){
 
 const planRow = (k, tag) => { const e = exOf(k); return `<button class="exrow" data-act="ex" data-k="${esc(k)}" type="button">${figSVG(k, "mini", false)}<span><b>${esc(e.name)}${tag ? ` <span class="testtag">${tag}</span>` : ""}</b><span><span style="color:var(--hot)">Сила: ${esc(presTxt(e, "S"))}</span> · <span style="color:var(--cool)">Об'єм: ${esc(presTxt(e, "V"))}</span></span></span><span class="t"></span></button>`; };
 function viewPlan(){
-  const p = P(), pr = S.prefs || {};
-  let h = `<section class="card span2"><div class="eyebrow">План · версія ${esc(p.version || 1)}</div><h2 style="font-family:var(--display);font-size:20px;margin-top:4px">${esc(p.title || "План")}</h2>${p.summary ? `<p style="margin-top:8px">${esc(p.summary)}</p>` : ""}
+  const p = P(), pr = S.prefs || {}, self = isSelf();
+  let h = weekCard() + ownSavedCard(); if (!self) h += `<section class="card span2"><div class="eyebrow">План · версія ${esc(p.version || 1)}</div><h2 style="font-family:var(--display);font-size:20px;margin-top:4px">${esc(p.title || "План")}</h2>${p.summary ? `<p style="margin-top:8px">${esc(p.summary)}</p>` : ""}
     <h4 style="margin:14px 0 6px;font-size:14px">Черга зараз</h4><div class="row">${queue().map((c, i) => `<span class="pill ${c.m}">${i + 1}. ${esc(wkName(c.w))} · ${esc(MODE(c.m).short)}</span>`).join("")}</div><p class="tiny muted" style="margin-top:6px">Першим іде те, чого найдовше не було і чого бракує за два тижні. Сила й об'єм чергуються.</p></section>`;
-  for (const w in (p.workouts || {})){
+  for (const w in (self ? {} : p.workouts || {})){
     const wk = p.workouts[w], rs = resolve(w);
     h += `<section class="card"><h3>${esc(wk.name)}</h3>${wk.focus ? `<p class="muted small" style="margin:4px 0 10px">${esc(wk.focus)}</p>` : ""}`;
     wk.blocks.forEach((b, bi) => {
@@ -767,9 +769,9 @@ function viewPlan(){
   }
   const G = p.groups || {}, lib = p.exercises || {};
   h += `<section class="card span2 lib"><h3>Бібліотека вправ</h3><p class="tiny muted" style="margin:4px 0 6px">${Object.keys(lib).filter(k => !lib[k].off).length} вправ під твою анкету. Відкрий вправу, щоб побачити техніку, залишити нотатку або сказати, давати її частіше чи ні.</p>${Object.keys(G).map(g => { const ks = Object.keys(lib).filter(k => !lib[k].off && lib[k].grp === g); return `<details><summary>${esc(G[g])} · ${ks.length}</summary><ul class="exlist">${ks.map(k => `<li>${exRow(k, "S", pr[k] === 1 ? "частіше" : pr[k] === -2 ? "не давати" : "")}</li>`).join("")}</ul></details>`; }).join("")}</section>`;
-  if (p.rules && p.rules.length) h += `<section class="card"><h3>Правила</h3><ul class="rules" style="margin-top:10px">${p.rules.map(r => `<li>${esc(r)}</li>`).join("")}</ul></section>`;
+  if (!self && p.rules && p.rules.length) h += `<section class="card"><h3>Правила</h3><ul class="rules" style="margin-top:10px">${p.rules.map(r => `<li>${esc(r)}</li>`).join("")}</ul></section>`;
   h += `<section class="card"><h3>Розминка і завершення</h3>${p.warmup ? `<p class="small" style="margin-top:10px">${esc(p.warmup)}</p>` : ""}${p.finisher ? `<p class="small" style="margin-top:10px">${esc(p.finisher)}</p>` : ""}</section>`;
-  if (p.evidence && p.evidence.length) h += `<section class="card span2"><details><summary>Чому план саме такий: ${p.evidence.length} ${plural(p.evidence.length, "джерело", "джерела", "джерел")}</summary><ul class="ev">${p.evidence.map(e => `<li>${esc(e.t)}<br><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.src)}</a></li>`).join("")}</ul></details></section>`;
+  if (!self && p.evidence && p.evidence.length) h += `<section class="card span2"><details><summary>Чому план саме такий: ${p.evidence.length} ${plural(p.evidence.length, "джерело", "джерела", "джерел")}</summary><ul class="ev">${p.evidence.map(e => `<li>${esc(e.t)}<br><a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.src)}</a></li>`).join("")}</ul></details></section>`;
   return h;
 }
 
@@ -1174,7 +1176,7 @@ function buildProgram(pf, tune){
 function rebuildPlan(){ const pf = S.profile; S.program = pf && pf.ready && !pf.stop ? buildProgram(pf, S.tune) : null; S.rev++; }
 const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const ALONE = navigator.standalone === true || (window.matchMedia && matchMedia("(display-mode: standalone)").matches);
-function onbNew(){ const p = S.profile || {}; S.onb = {sex:p.sex || null, focus:p.focus == null ? 0 : p.focus, bar:p.bar || null, step:IOS && !ALONE && !S.profile ? 0 : 1, goal:p.goal ?? 0, exp:p.exp ?? 0, days:p.days ?? 1, time:p.time ?? 1, place:p.place === 1 ? 1 : 0, risks:(p.risks || []).slice(), none:!!p.ready && !(p.risks || []).length, zones:(p.zones || []).slice(), likes:(p.likes || []).slice(), cleared:!!p.cleared, weights:Object.assign({squat:null, bench:null, latpd:null, dbpress:null}, p.weights || {})}; }
+function onbNew(){ const p = S.profile || {}; S.onb = {sex:p.sex || null, way:p.way || (S.profile ? "app" : null), focus:p.focus == null ? 0 : p.focus, bar:p.bar || null, step:IOS && !ALONE && !S.profile ? 0 : 1, goal:p.goal ?? 0, exp:p.exp ?? 0, days:p.days ?? 1, time:p.time ?? 1, place:p.place === 1 ? 1 : 0, risks:(p.risks || []).slice(), none:!!p.ready && !(p.risks || []).length, zones:(p.zones || []).slice(), likes:(p.likes || []).slice(), cleared:!!p.cleared, weights:Object.assign({squat:null, bench:null, latpd:null, dbpress:null}, p.weights || {})}; }
 function viewOnb(){
   if (!S.onb) onbNew(); const o = S.onb;
   if (S.profile && S.profile.stop && !o.edit) return `<section class="card onb"><h2>Спершу порадься з лікарем</h2><p>Твоя відповідь: ${esc((S.profile.risks || []).map(i => RISKS[i].toLowerCase()).join("; "))}. Поки що план не складаємо. Відповіді збережено.</p>
@@ -1187,16 +1189,16 @@ function viewOnb(){
   const head = (t, s) => `<div class="small muted">Крок ${o.step} з 3</div><div class="obar" aria-hidden="true">${[1, 2, 3].map(i => `<i class="${i <= o.step ? "on" : ""}"></i>`).join("")}</div><h2>${t}</h2>${s ? `<p class="small muted">${s}</p>` : ""}`;
   const back = v => `<button class="btn" data-z="${v ? "step" : "onbcancel"}" data-v="${v}" type="button">${v ? "Назад" : "Скасувати"}</button>`;
   let h = `<section class="onb mV">`;
-  if (o.step === 1) h += head("Складемо план під тебе", "Відповіді лишаються у твоєму телефоні. Їх можна змінити будь-коли.") + q("Хто тренується?", `<div class="who2">${[["m", "Чоловік", "t/_w.webp"], ["f", "Жінка", "tf/_w.webp"]].map(([v, n, im]) => `<button type="button" data-z="sex" data-v="${v}" aria-pressed="${o.sex === v}"><img src="${im}" alt="" width="92" height="150"><b>${n}</b></button>`).join("")}</div>`, "Від цього залежать акценти, ваги, норми й фігура в прикладах.") + (G_ ? q("На чому зробити акцент", seg("focus", FOCUS, 3), "М'язи ростуть однаково добре в усіх, тож акцент обираєш ти.") : "") + q("Головна мета", seg("goal", GOALS, 2)) + q("Скільки займаєшся в залі", seg("exp", EXPS, 3)) + q("Тренувань на тиждень", seg("days", DAYSN, 3)) + q("Час на одне тренування", seg("time", TIMES.map(t => t + " хв"), 3)) + q("Де тренуєшся", seg("place", PLACES, 2)) + `<div class="onav${S.profile ? "" : " solo"}">${S.profile ? back(0) : ""}<button class="btn primary big" data-z="step" data-v="2" type="button">Далі</button></div>`;
+  if (o.step === 1) h += head("Налаштуймо під тебе", "Відповіді лишаються у твоєму телефоні. Їх можна змінити будь-коли.") + q("Хто тренується?", `<div class="who2">${[["m", "Чоловік", "t/_w.webp"], ["f", "Жінка", "tf/_w.webp"]].map(([v, n, im]) => `<button type="button" data-z="sex" data-v="${v}" aria-pressed="${o.sex === v}"><img src="${im}" alt="" width="92" height="150"><b>${n}</b></button>`).join("")}</div>`, "Від цього залежать акценти, ваги, норми й фігура в прикладах.") + q("Хто складає програму?", `<div class="ways">${[["app", "Склади за мене", "Програма готова одразу після анкети. Приходиш і робиш."], ["self", G_ ? "Складу сама" : "Складу сам", "Обираєш вправи з бази. За кілька тренувань додаток вивчить твій смак і почне пропонувати."]].map(([v, n, t]) => `<button type="button" data-z="way" data-v="${v}" aria-pressed="${o.way === v}"><span class="wpic">${v === "app" ? ["squat", "bench", "latpd", "dbpress"].map(k => `<img src="${G_ ? "tf/" : "t/"}${k}.webp" alt="" width="40" height="40">`).join("") : `<img class="wb" src="${G_ ? "tf/" : "t/"}_f.webp" alt="" width="56" height="104">`}</span><span><b>${n}</b><span>${t}</span></span></button>`).join("")}</div>`, "Змінити можна будь-коли в «Даних». Записи залишаться.") + (G_ ? q("На чому зробити акцент", seg("focus", FOCUS, 3), "М'язи ростуть однаково добре в усіх, тож акцент обираєш ти.") : "") + q("Головна мета", seg("goal", GOALS, 2)) + q("Скільки займаєшся в залі", seg("exp", EXPS, 3)) + q("Тренувань на тиждень", seg("days", DAYSN, 3)) + q("Час на одне тренування", seg("time", TIMES.map(t => t + " хв"), 3)) + q("Де тренуєшся", seg("place", PLACES, 2)) + `<div class="onav${S.profile ? "" : " solo"}">${S.profile ? back(0) : ""}<button class="btn primary big" data-z="step" data-v="2" type="button">Далі</button></div>`;
   if (o.step === 2){ const stop = o.risks.length > 0;
     h += head("Що треба берегти") + q("Чи є щось із цього?", many("risks", RISKS, true)) + (stop ? `<div class="stopbox" role="status"><b>Спершу порадься з лікарем</b><p class="small">Поки що не складаємо план. Відповіді збережемо, повернешся до них після візиту.</p></div>` : "") + q("Що турбує під час вправ?", many("zones", ZONES), "Приберемо вправи, які сильно навантажують це місце.") + q("Що любиш робити?", many("likes", LIKES)) +
       `<div class="onav">${back(1)}${stop ? `<button class="btn" data-z="onbstop" type="button">Зберегти відповіді</button>` : `<button class="btn primary big" data-z="step" data-v="3" type="button">Далі</button>`}</div>`; }
   if (o.step === 3) h += head("З яких ваг почати", "Вкажи вагу, з якою спокійно робиш 10 повторень. Не знаєш — дам легкий орієнтир.") + q("Гриф у твоєму залі", `<div class="opts" style="grid-template-columns:repeat(3,minmax(0,1fr))">${BARS.map(b => `<button type="button" data-z="bar" data-v="${b}" aria-pressed="${(o.bar || (G_ ? 15 : 20)) === b}">${b} кг</button>`).join("")}</div>`, G_ ? "Жіночий гриф зазвичай 15 кг, звичайний 20 кг." : "Звичайний гриф 20 кг.") + `<div class="ows">${ANCH.map(([k, n]) => { const v = o.weights[k]; return `<div class="card ow"><div class="owt"><h3>${n}</h3><button type="button" class="nk" data-z="unk" data-k="${k}" aria-pressed="${v == null}">Не знаю</button></div>${v == null ? `<p class="small muted">Легкий орієнтир ${fmt(Math.max(/^(squat|bench)$/.test(k) ? o.bar || (G_ ? 15 : 20) : 0, FIRST[G_ ? "f" : "m"][o.exp][k]))} кг. Далі додаватимеш до «в самий раз».</p>` : `<div class="stp3"><button class="btn" type="button" data-z="wt" data-k="${k}" data-v="-1" aria-label="Менше">−</button><button class="owv" type="button" data-z="wtpad" data-k="${k}" aria-label="${n}, ввести вагу">${fmt(v)} кг</button><button class="btn" type="button" data-z="wt" data-k="${k}" data-v="1" aria-label="Більше">+</button></div>`}</div>`; }).join("")}</div>
-      <div class="note2"><b>Далі план вчиться сам</b><p class="small">Після підходу натискаєш «легко», «в самий раз» або «важко». Від цього залежить вага наступного разу.</p></div><div class="onav">${back(2)}<button class="btn primary big" data-z="onbdone" type="button">Скласти план</button></div>`;
+      <div class="note2"><b>Далі план вчиться сам</b><p class="small">Після підходу натискаєш «легко», «в самий раз» або «важко». Від цього залежить вага наступного разу.</p></div><div class="onav">${back(2)}<button class="btn primary big" data-z="onbdone" type="button">${o.way === "self" ? (o.edit ? "Зберегти" : "До першого тренування") : "Скласти план"}</button></div>`;
   return h + `</section>`;
 }
 async function saveProfile(extra){
-  const o = S.onb, p = Object.assign({sex:o.sex || "m", focus:o.focus, bar:o.bar || (o.sex === "f" ? 15 : 20), goal:o.goal, exp:o.exp, days:o.days, time:o.time, place:o.place, risks:o.risks, zones:o.zones, likes:o.likes, weights:o.weights, cleared:o.cleared, ready:true, stop:false, v:((S.profile || {}).v || 0) + 1, at:Date.now()}, extra || {});
+  const o = S.onb, p = Object.assign({sex:o.sex || "m", way:o.way || "app", focus:o.focus, bar:o.bar || (o.sex === "f" ? 15 : 20), goal:o.goal, exp:o.exp, days:o.days, time:o.time, place:o.place, risks:o.risks, zones:o.zones, likes:o.likes, weights:o.weights, cleared:o.cleared, ready:true, stop:false, v:((S.profile || {}).v || 0) + 1, at:Date.now()}, extra || {});
   if (!p.risks.length) p.cleared = false;
   if (!await saveDoc("profile/main", p)) return false;
   S.profile = p; S.onb = null; rebuildPlan(); S.reloadMe = isG(p) !== GIRL || (GIRL && (focusOf(p) === 1) !== !!globalThis.ZT_CLASSIC);
@@ -1227,8 +1229,8 @@ function askData(s){
   const p = S.profile || {}, inp = reviewInput(s), keys = orderKeys(s); inp.exercises.forEach((x, i) => { x.key = keys[i]; }); inp.date = dateStr(s.startedAt);
   const prev = done().filter(x => x.id !== s.id && x.startedAt < s.startedAt).slice(0, 4).map(x => ({date:dateStr(x.startedAt), workout:wkName(x.w), mode:MODE(x.m).name, minutes:sessMin(x), watch:x.watch && x.watch.avg ? x.watch : null, notes:x.notes || "", exercises:orderKeys(x).map(k => exTitle(x, k) + ": " + setsTxt((x.ex[k] || []).filter(q => q.d), exOf(k)))}));
   const lib = {}, ex = P().exercises; for (const k in ex) if (!ex[k].off) (lib[(P().groups || {})[ex[k].grp] || "Інше"] = lib[(P().groups || {})[ex[k].grp] || "Інше"] || []).push(k + " = " + ex[k].name);
-  const plan = {}; for (const w in P().workouts) plan[wkName(w)] = resolve(w).map(b => b.items.map(k => exOf(k).name + ", " + presTxt(exOf(k), s.m, b.sets[k])).join("; "));
-  return JSON.stringify({profile:{sex:isG(p) ? "жінка" : p.sex ? "чоловік" : null, focus:isG(p) ? FOCUS[focusOf(p)] : null, barKg:p.bar || 20, goal:GOALS[p.goal], experience:EXPS[p.exp], perWeek:DAYSN[p.days], minutes:TIMES[p.time], careful:(p.zones || []).map(z => ZONES[z]), likes:(p.likes || []).map(l => MG[l]), doctorCleared:!!p.cleared}, workout:inp, previous:prev, plan, library:lib});
+  const plan = {}; if (isSelf()) cells(0).concat(cells(1)).forEach(c => { if (c && c.e && c.w && !c.late) plan[DN[c.i] + ": " + wkName(c.w)] = itemsOf(c.w, s.m).map(x => exOf(x.k).name + ", " + ownTxt(x, s.m)).join("; "); }); else for (const w in P().workouts) plan[wkName(w)] = resolve(w).map(b => b.items.map(k => exOf(k).name + ", " + presTxt(exOf(k), s.m, b.sets[k])).join("; "));
+  return JSON.stringify({profile:{sex:isG(p) ? "жінка" : p.sex ? "чоловік" : null, programBy:isSelf() ? "людина складає тренування сама" : "програму складає додаток", focus:isG(p) ? FOCUS[focusOf(p)] : null, barKg:p.bar || 20, goal:GOALS[p.goal], experience:EXPS[p.exp], perWeek:DAYSN[p.days], minutes:TIMES[p.time], careful:(p.zones || []).map(z => ZONES[z]), likes:(p.likes || []).map(l => MG[l]), doctorCleared:!!p.cleared}, workout:inp, previous:prev, plan, library:lib});
 }
 async function copyTxt(t){
   try { await navigator.clipboard.writeText(t); return true; } catch(e){}
@@ -1275,7 +1277,7 @@ function viewData(){
     <button class="btn primary big" data-z="backup" type="button">Зберегти копію</button><p class="small muted">${at ? "Остання копія: " + esc(dateLong(at)) + ". " : ""}Файл краще покласти в «Файли» або на хмарний диск. У ньому є дані про здоров'я, тож не надсилай його стороннім.</p></section>
   <section class="card dt"><h3>Новий телефон?</h3><p class="small muted">Обери збережений файл. Перед заміною записів додаток перепитає.</p><button class="btn" data-z="restore" type="button">Відновити з копії</button><input type="file" id="rfile" accept=".json,application/json" hidden>
     <div class="sw"><span>Нагадувати про копію<br><span class="tiny muted">Після кожних 5 тренувань</span></span><button class="switch" role="switch" aria-checked="${rem}" aria-label="Нагадувати про копію" data-z="remind" type="button"><i></i></button></div></section>
-  <section class="card dt"><h3>Моя анкета</h3><p class="small muted">${esc([p.sex ? (isG(p) ? "Жінка" : "Чоловік") : "", GOALS[p.goal], EXPS[p.exp], DAYSN[p.days] + " на тиждень", TIMES[p.time] + " хв", PLACES[p.place], isG(p) ? "акцент: " + FOCUS[focusOf(p)].toLowerCase() : ""].filter(Boolean).join(" · "))}${(p.zones || []).length ? "<br>Бережемо: " + esc(p.zones.map(z => ZONES[z].toLowerCase()).join(", ")) : ""}</p><button class="btn" data-z="onbedit" type="button">Змінити відповіді</button><p class="tiny muted">План перескладеться. Історія тренувань лишиться.</p></section>
+  <section class="card dt"><h3>Моя анкета</h3><p class="small muted">${esc([p.sex ? (isG(p) ? "Жінка" : "Чоловік") : "", GOALS[p.goal], EXPS[p.exp], DAYSN[p.days] + " на тиждень", TIMES[p.time] + " хв", PLACES[p.place], isG(p) ? "акцент: " + FOCUS[focusOf(p)].toLowerCase() : ""].filter(Boolean).join(" · "))}${(p.zones || []).length ? "<br>Бережемо: " + esc(p.zones.map(z => ZONES[z].toLowerCase()).join(", ")) : ""}</p><div class="q"><div>Хто складає програму</div><div class="seg two">${[["app", "Склади за мене"], ["self", gg("Складу сам", "Складу сама")]].map(([v, n]) => `<button type="button" data-act="way" data-v="${v}" aria-pressed="${isSelf() === (v === "self")}">${n}</button>`).join("")}</div></div><button class="btn" data-z="onbedit" type="button">Змінити відповіді</button><p class="tiny muted">План перескладеться. Історія тренувань лишиться.</p></section>
   ${ALONE ? "" : `<section class="card dt"><h3>Додай на головний екран</h3><p class="small muted">${IOS ? "У Safari натисни «Поширити», потім «На Початковий екран». Записи з вікна Safari туди не переносяться самі: спершу збережи копію, а в новій іконці віднови її." : "Відкрий меню Chrome «⋮» й обери «Установити й створити ярлик», потім «Установити». На деяких телефонах це «Додати на головний екран»."}</p></section>`}
   <section class="card dt"><h3>Підказки</h3><p class="small muted">Маленькі вікна, які пояснюють, що де.</p><button class="btn" data-z="tips" type="button">Показати підказки знову</button></section>
   <section class="card dt"><h3>Видалення</h3><p class="small muted">Зітре всі записи й анкету з цього телефона.</p><button class="btn danger" data-z="wipe" type="button">Видалити всі мої дані</button></section>
@@ -1293,7 +1295,7 @@ function readBackup(txt){
   const out = {}; for (const k in v.docs) if (DOCRE.test(k) && v.docs[k] && typeof v.docs[k] === "object" && !Array.isArray(v.docs[k])) out[k] = deTag(v.docs[k]);
   if (!out["profile/main"]) throw new Error("empty"); return {docs:out, at:+v.at || 0};
 }
-const wipeLs = () => { try { ["draft", "pending", "ui", "rc2", "rc2f"].map(x => "tr2-" + x).concat("trening-draft", "trening-pending", "trening-ui").forEach(k => localStorage.removeItem(k)); } catch(e){} };
+const wipeLs = () => { try { ["draft", "pending", "ui", "rc2", "rc2f", "cp"].map(x => "tr2-" + x).concat("trening-draft", "trening-pending", "trening-ui").forEach(k => localStorage.removeItem(k)); } catch(e){} };
 document.addEventListener("change", async ev => { if (ev.target.id !== "rfile") return; const f = ev.target.files[0]; ev.target.value = ""; if (!f) return;
   let r; try { if (f.size > 5e7) throw 0; r = readBackup(await f.text()); } catch(e){ toast("Це не копія журналу. Обери файл zhurnal-….json"); return; }
   const n = Object.keys(r.docs).filter(k => k.startsWith("sessions/")).length;
@@ -1303,16 +1305,17 @@ document.addEventListener("click", async ev => {
   const b = ev.target.closest("[data-z]"); if (!b) return; const o = S.onb, v = b.dataset.v, k = b.dataset.k, id = b.dataset.id;
   switch (b.dataset.z){
     case "sex": o.sex = v; if (!o.touched) o.weights = {squat:null, bench:null, latpd:null, dbpress:null}; if (v === "m") o.risks = o.risks.filter(x => x !== 2); keep(); break;
+    case "way": o.way = v; keep(); break;
     case "bar": o.bar = +v; keep(); break;
     case "setsex": { const p = Object.assign({}, S.profile, {sex:v, focus:0, bar:v === "f" ? 15 : 20, v:((S.profile || {}).v || 0) + 1}); if (await saveDoc("profile/main", p)){ if (v === "f") location.reload(); else { S.profile = p; rebuildPlan(); render(); } } break; }
-    case "step": if (+v === 2 && !o.sex){ toast("Обери, хто тренується"); scrollTo(0, 0); break; } o.step = +v; if (o.step === 3 && !o.none && !o.risks.length){ o.step = 2; toast("Познач, чи є щось зі списку вгорі"); break; } render(); scrollTo(0, 0); break;
+    case "step": if (+v === 2 && !o.sex){ toast("Обери, хто тренується"); scrollTo(0, 0); break; } if (+v === 2 && !o.way){ toast("Обери, хто складає програму"); const w = $(".ways"); if (w) w.scrollIntoView({block:"center"}); break; } o.step = +v; if (o.step === 3 && !o.none && !o.risks.length){ o.step = 2; toast("Познач, чи є щось зі списку вгорі"); break; } render(); scrollTo(0, 0); break;
     case "pick": o[k] = +v; keep(); break;
     case "many": { const x = k === "likes" ? v : +v, i = o[k].indexOf(x); if (i >= 0) o[k].splice(i, 1); else o[k].push(x); if (k === "risks"){ o.none = false; o.cleared = false; } keep(); break; }
     case "none": o.none = true; o.risks = []; keep(); break;
     case "unk": o.touched = 1; o.weights[k] = o.weights[k] == null ? Math.max(/^(squat|bench)$/.test(k) ? o.bar || (o.sex === "f" ? 15 : 20) : 0, FIRST[o.sex === "f" ? "f" : "m"][o.exp][k]) : null; keep(); break;
     case "wt": { const st = k === "dbpress" ? 1 : 2.5; o.weights[k] = Math.max(st, Math.min(300, o.weights[k] + v * st)); keep(); break; }
     case "wtpad": openPad({title:ANCH.find(a => a[0] === k)[1] + ", кг", unit:"кг", dec:true, step:k === "dbpress" ? 1 : 2.5, val:o.weights[k], set:x => { if (x > 0) o.weights[k] = Math.min(300, x); keep(); }}); break;
-    case "onbdone": if (await saveProfile()){ location.hash = "#today"; route(); toast("План складено"); } break;
+    case "onbdone": { const ed = o.edit, self = o.way === "self"; if (await saveProfile()){ location.hash = "#today"; route(); toast(self ? (ed ? "Збережено" : "Готово. Складаймо перше тренування") : "План складено"); } } break;
     case "onbstop": if (await saveProfile({stop:true})){ render(); scrollTo(0, 0); } break;
     case "cleared": onbNew(); S.onb.edit = true; S.onb.cleared = true; S.onb.step = 1; if (await saveProfile({stop:false, cleared:true})){ location.hash = "#today"; route(); toast("План складено, легкий старт"); } break;
     case "onbedit": if (S.work){ toast("Спершу заверши тренування"); break; } onbNew(); S.onb.edit = true; S.onb.step = 1; render(); scrollTo(0, 0); break;
@@ -1357,8 +1360,8 @@ const Brain = (() => {
   function fresh(ctx){ return {ctx, n:0, last:null, ses:[], th:{}, W:HL.map(() => Object.assign({}, F0)), hed:HL.map(() => 0), phi:[1.2, 8], rho:[1, 6], feel:{1:[4.5, 4], 2:[2.4, 4], 3:[.9, 4]}, fc:{1:1, 2:2, 3:2}, gain:[.004, 12], pace:[], vari:{}, gaps:[], wd:[0, 0, 0, 0, 0, 0, 0], hrs:[], tr:{}, log:[], rx:[2.5, 2.2], hr:{}, L:typeof Live === "object" ? Live.fresh() : null}; }
   /* ---------- вибір вправ ---------- */
   function feats(S, k, w, t, hi, pl){
-    const hl = HL[hi]; let nw = 0, na = 0, cw = 0, ca = 0, own = 0, out = 0, last = 0, seen = 0;
-    for (const s of S.ses){ const d = Math.pow(.5, (t - s.t) / DAY / hl); ca += d; if (s.w === w) cw += d; if (s.done[k]){ na += d; seen = s.t; if (s.w === w) nw += d; if (s.own[k]) own += d; } if (s.out[k]) out += d; }
+    const hl = HL[hi], wk = S.ctx.wk ? S.ctx.wk(w) : w; let nw = 0, na = 0, cw = 0, ca = 0, own = 0, out = 0, last = 0, seen = 0;
+    for (const s of S.ses){ const d = Math.pow(.5, (t - s.t) / DAY / hl); ca += d; if (s.wk === wk) cw += d; if (s.done[k]){ na += d; seen = s.t; if (s.wk === wk) nw += d; if (s.own[k]) own += d; } if (s.out[k]) out += d; }
     const L = S.ses[S.ses.length - 1]; if (L && L.done[k]) last = 1; const p = (S.ctx.prefs || {})[k] || 0;
     return {bias:1, famW:nw / (cw + .7), famA:na / (ca + .7), pool:pl.pool[k] ? 1 : 0, base:pl.base[k] ? 1 : 0, pref:p === 1 ? 1 : p === -2 ? -3 : 0, own:own / (ca + .7), out:out / (ca + .7), gap:seen ? clamp((t - seen) / DAY / 28, 0, 1) : 0, never:seen ? 0 : 1, last, sib:0};
   }
@@ -1413,13 +1416,13 @@ const Brain = (() => {
   }
   /* ---------- перевірка й навчання ---------- */
   function norm(S, s){
-    const o = {id:s.id, t:s.startedAt, w:s.w, m:s.m, v:s.variant || "full", done:{}, own:{}, out:{}, sets:{}, key:{}, dur:S.ctx.dur(s), raw:s}, pl = plOf(S, s.w);
+    const o = {id:s.id, t:s.startedAt, w:s.w, wk:S.ctx.wk ? S.ctx.wk(s.w) : s.w, m:s.m, v:s.variant || "full", done:{}, own:{}, out:{}, sets:{}, key:{}, dur:S.ctx.dur(s), raw:s}, pl = plOf(S, s.w);
     for (const k in (s.ex || {})){ const d = s.ex[k].filter(x => x.d && x.r); if (d.length){ o.done[k] = 1; o.sets[k] = d; o.key[k] = S.ctx.bk(s, k); if (!pl.pool[k] || (s.sw || []).some(q => q.to === k)) o.own[k] = 1; } else if (s.ex[k].length) o.out[k] = 1; }
     (s.sw || []).forEach(q => { o.out[q.from] = 1; }); return o;
   }
   function judge(S, o){
     const t = o.t, r = {id:o.id, t}, D = Object.keys(o.done); if (!S.n) return null;
-    const G = (o.raw.fc && o.raw.fc.ex) || guessPlan(S, o.w, t).map(x => x.k), nD = D.length; r.ex = nD ? D.filter(k => G.includes(k)).length / nD : null; r.exN = [D.filter(k => G.includes(k)).length, nD];
+    const G = (o.raw.fc && o.raw.fc.ex) || guessPlan(S, o.w, t).map(x => x.k), nD = D.length; r.ex = nD ? D.filter(k => G.includes(k)).length / nD : null; r.exN = [D.filter(k => G.includes(k)).length, nD]; if (S.ctx.own && S.ctx.own(o.w) && !(o.raw.fc && o.raw.fc.g)){ r.ex = null; r.exN = [0, 0]; }
     let wh = 0, wn = 0, rh = 0, rn = 0, fh = 0, fn = 0; const seen = D.filter(k => S.th[o.key[k]] || S.ses.some(s => s.done[k]));
     for (const k of D){ const e = S.ctx.ex(k), st = S.ctx.step(k); if (e.kind === "weight"){ const top = Math.max.apply(null, o.sets[k].map(x => x.w || 0)), g = (o.raw.fc && o.raw.fc.w && o.raw.fc.w[k]) || (pickLoad(S, o.key[k], k, o.m, t) || {}).w * (o.v === "light" || o.v === "short" ? .9 : 1); if (g && S.th[o.key[k]]){ wn++; if (Math.abs(g - top) <= Math.max(st, top * .1) + 1e-6) wh++; } }
       if (seen.includes(k)) o.sets[k].forEach((x, i) => { const g = guessReps(S, o.key[k], k, o.m, x.w, i, x.t, t); rn++; if (Math.abs(g - x.r) <= (S.ctx.time(k) ? x.r * .2 : 2)) rh++; if (x.f && x.w && S.th[o.key[k]]){ fn++; if (guessFeel(S, o.key[k], k, x.w, x.r, i, t) === x.f) fh++; } }); }
@@ -1641,8 +1644,8 @@ function planUnits(w, m, v, o){
     b.items.forEach(k => {
       if (ed.out.includes(k)) return; const sets0 = b.sets[k]; if (ed.sw[k]) k = ed.sw[k]; if (us.some(u => u.k === k)) return;
       const mode = v === "adapt" ? ((o.plan || {})[k] || {}).mode || "ok" : "ok"; if (mode === "skip"){ skipped.push(k); return; }
-      let n = adaptN(k, m, sets0, mode); if (mode === "ok" && (v === "light" || v === "short" || o.back) && n > 2) n--; if (dl) n = Math.max(1, Math.ceil(n / 2));
-      us.push({b, k, n, mode, rest:b.restSec[m] || 90, base:!!b.core && b === resolve(w)[0], cl:klass(k)});
+      const plain = !!b.own && !!ownItem(w, k) && ownPlain(ownItem(w, k), m); let n = plain && mode === "ok" ? sets0 : adaptN(k, m, sets0, mode); if (mode === "ok" && (v === "light" || v === "short" || o.back) && n > 2) n--; if (dl) n = Math.max(1, Math.ceil(n / 2));
+      us.push({b, k, n, plain, mode, rest:b.restSec[m] || 90, base:!!b.core && b === resolve(w)[0], cl:klass(k)});
     });
   }
   ed.add.forEach(k => { if (!us.some(u => u.k === k)) us.push({b:{type:"Додатково", items:[k], sets:{}, restSec:{}}, k, n:Math.min(3, nSets(k, m)), mode:"ok", rest:75, base:false, cl:klass(k)}); });
@@ -1716,7 +1719,7 @@ function insights(){ return memo("ins", () => {
   for (const k in H){ const e = exOf(k); if (!canVr(k) || vrList(k).length > 1) continue; const t = d.filter(s => ((s.ex || {})[k] || []).some(x => x.d && x.w)).map(s => ({id:s.id, t:s.startedAt, w:Math.max.apply(null, s.ex[k].filter(x => x.d).map(x => x.w || 0))}));
     for (let i = 0; i + 1 < t.length; i++) if (Math.max(t[i].w, t[i + 1].w) / Math.min(t[i].w, t[i + 1].w) >= 1.8){ add({id:"vr-" + k, k, t:`<b>${esc(e.name)}</b>: ${fmt(t[i + 1].w)} кг ${dateStr(t[i + 1].t)} і ${fmt(t[i].w)} кг ${dateStr(t[i].t)}. Схоже, це різні тренажери.`, a:[["Так, розділити", "invr", k], ["Ні, той самий", "inno"]]}); break; } }
   /* звична тривалість */
-  { const m = d.slice(0, 6).map(durMin).filter(x => x > 15); if (m.length >= 3){ const x = Math.round(med(m) / 5) * 5, nx = queue()[0]; if (!S.settings.limit && nx && planCount(nx.w, nx.m).min > x + 5) add({id:"dur", t:`Зазвичай ти тренуєшся близько <b>${x} хвилин</b>, а повний план довший. Складати одразу під цей час?`, a:[["Так, " + x + " хв", "inlim", x], ["Ні, повний план", "inno"]]}); } }
+  { const m = d.slice(0, 6).map(durMin).filter(x => x > 15); if (m.length >= 3){ const x = Math.round(med(m) / 5) * 5, nx = isSelf() ? null : queue()[0]; if (!S.settings.limit && nx && planCount(nx.w, nx.m).min > x + 5) add({id:"dur", t:`Зазвичай ти тренуєшся близько <b>${x} хвилин</b>, а повний план довший. Складати одразу під цей час?`, a:[["Так, " + x + " хв", "inlim", x], ["Ні, повний план", "inno"]]}); } }
   plateaus().forEach(add);
   /* сам міняв базову */
   { const c = {}; d.slice(0, 12).forEach(s => (s.sw || []).forEach(q => { c[q.from] = (c[q.from] || 0) + 1; })); for (const k in c) if (c[k] >= 3 && (S.prefs || {})[k] !== -2 && !exOf(k).base) add({id:"sw-" + k, k, t:`Ти вже ${c[k]} рази міняв <b>${esc(exOf(k).name)}</b>. Більше не ставити?`, a:[["Не ставити", "inban", k], ["Хай буде", "inno"]]}); }
@@ -1781,7 +1784,7 @@ const estMin = s => { const us = []; (s.blocks || []).forEach(b => b.items.forEa
 let _bk = "", _bs = null;
 function B(){
   const key = done().map(s => s.id + (s.updatedAt || 0) + JSON.stringify(s.vr || 0)).join() + JSON.stringify(S.prefs) + (P() || {}).version + (S.settings.goal || 2); if (_bs && key === _bk) return _bs;
-  _bk = key; return _bs = Brain.run(done(), {ex:exOf, presc, mg:mgOf, bodyX, top:topRepsOf, step:stepOf, bar:barOf, time:k => isTime(exOf(k)), lib:(P() || {}).exercises || {}, prefs:S.prefs || {}, goal:S.settings.goal || 2, pools:w => { const o = []; (WK(w).blocks || []).forEach((b, bi) => b.items.forEach(i => o.push(typeof i === "string" ? {pool:[i], base:!bi} : {pool:i.pool}))); return o; }, bk:vrKey, dur:durMin, estMin});
+  _bk = key; return _bs = Brain.run(done(), {ex:exOf, presc, mg:mgOf, bodyX, top:topRepsOf, step:stepOf, bar:barOf, time:k => isTime(exOf(k)), lib:(P() || {}).exercises || {}, prefs:S.prefs || {}, goal:S.settings.goal || 2, pools:w => { const o = []; (WK(w).blocks || []).forEach((b, bi) => b.items.forEach(i => o.push(typeof i === "string" ? {pool:[i], base:!bi} : {pool:i.pool}))); return o; }, wk:w => isOwn(w) ? "o:" + WK(w).accent : w, own:isOwn, bk:vrKey, dur:durMin, estMin});
 }
 /* давно не роблене підіймаємо, учорашнє трохи опускаємо, нове пробуємо потроху */
 const dueBonus = k => { const h = habit()[k]; if (!h || !h.n) return done().length < 10 ? .35 : .1; const d = daysAgo(h.last); return Math.min(d / 28, 1) * .7 - (d < 4 ? .4 : 0); };
@@ -1790,6 +1793,7 @@ function pOf(k, w){ if (!B().n) return ""; const p = Brain.pDo(B(), k, w, Date.n
 function pickWhy(k){ const h = habit()[k], pr = (S.prefs || {})[k]; if (!h || !h.n) return "новинка"; const d = daysAgo(h.last); return d >= 21 ? "не було " + nDays(d) : pr === 1 ? "ти просив частіше" : h.own ? "твій вибір" : h.n >= 3 ? "звична" : "знайома"; }
 function resolve(w){
   if (!S._rs || S._rsRev !== S.rev){ S._rs = {}; S._rsRev = S.rev; } if (S._rs[w]) return S._rs[w];
+  if (isOwn(w)) return S._rs[w] = ownResolve(w);
   const sl = Brain.guessPlan(B(), w, Date.now(), dueBonus), sub = brain().sub || {}, taken = {}, out = []; sl.forEach(x => { const t = sub[x.k]; if (t && (P().exercises || {})[t] && !sl.some(y => y.k === t)) x.k = t; }); let j = 0;
   for (const b of (WK(w).blocks || [])){ const items = [], sets = {}, light = {}; for (const raw of b.items){ const it = typeof raw === "string" ? {pool:[raw]} : raw, k = (sl[j++] || {k:it.pool[0]}).k; if (taken[k]) continue; taken[k] = 1; items.push(k); if (P().setsBy && P().setsBy[k]) sets[k] = P().setsBy[k]; else if (it.sets) sets[k] = it.sets; if (it.light) light[k] = 1; } if (items.length) out.push({type:b.type, core:!!b.core, items, sets, light, restSec:b.restSec || {}}); }
   return S._rs[w] = out;
@@ -1819,7 +1823,7 @@ function dvOf(){ if (S.settings.defV) return S.settings.defV; const l = likelyV(
 
 /* ---- картка прогнозу ---- */
 const dOf = n => new Date(n * DAY + 12 * 36e5);
-function nextVisit(){ const pl = brain().next, td = Brain.dayNo(Date.now()), l = done()[0]; if (pl && pl.day >= td && (!l || Brain.dayNo(l.startedAt) < pl.day)) return {day:pl.day, set:1, hour:(Brain.guessVisit(B(), Date.now(), true) || {}).hour}; const nowDone = l && Brain.dayNo(l.startedAt) === td; return Brain.guessVisit(B(), nowDone ? Date.now() + DAY : Date.now(), !nowDone); }
+function nextVisit(){ for (const off of [0, 1]){ const c = cells(off).find((c, i) => c && c.e && (off || i >= tdi())); if (c) return {day:Brain.dayNo(c.t), set:1, w:c.w, mg:c.mg, hour:(Brain.guessVisit(B(), Date.now(), true) || {}).hour}; } const pl = brain().next, td = Brain.dayNo(Date.now()), l = done()[0]; if (pl && pl.day >= td && (!l || Brain.dayNo(l.startedAt) < pl.day)) return {day:pl.day, set:1, hour:(Brain.guessVisit(B(), Date.now(), true) || {}).hour}; const nowDone = l && Brain.dayNo(l.startedAt) === td; return Brain.guessVisit(B(), nowDone ? Date.now() + DAY : Date.now(), !nowDone); }
 const relDay = n => { const d = n - Brain.dayNo(Date.now()); return d === 0 ? "сьогодні" : d === 1 ? "завтра" : dOf(n).toLocaleDateString("uk-UA", {weekday:"long", day:"numeric", month:"long", timeZone:"UTC"}); };
 const accNow = () => Brain.acc(B(), "all");
 function spark(){ const p = B().log.filter(l => l.all != null).slice(-12); if (p.length < 2) return ""; const W = 90, H = 30, x = i => 3 + (W - 6) * i / (p.length - 1), y = v => H - 3 - (H - 6) * v; return `<svg class="spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><path d="${p.map((l, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(l.all).toFixed(1)).join(" ")}" fill="none" stroke="var(--vio)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${x(p.length - 1)}" cy="${y(p[p.length - 1].all)}" r="3.5" fill="var(--vio)"/></svg>`; }
@@ -1996,7 +2000,7 @@ const hash = s => { let h = 7; for (let i = 0; i < s.length; i++) h = (h * 31 + 
 function serious(){ const td = (S.recov || {})[todayKey()] || {}, w = S.work, l = done()[0]; return Object.keys(td).some(g => td[g] === 2) || !!(w && (hasSymp(w) || (w.readiness && w.readiness.pain === "1"))) || !!(l && hasSymp(l) && daysAgo(l.startedAt) < 4); }
 function quip(kind, seed){ const a = QP[kind]; if (!a || !funLv() || serious()) return ""; const h = hash(kind + (seed == null ? todayKey() : seed)); if (funLv() === 1 && h % 3) return ""; return a[h % a.length]; }
 function greet(){
-  const l = done()[0], d = pauseDays(), h = new Date().getHours(), st = stats(), r = rhythm(), a = queue()[0] && WK(queue()[0].w).accent, n = S.sayN || 0;
+  const l = done()[0], d = pauseDays(), h = new Date().getHours(), st = stats(), r = rhythm(), a = isSelf() ? (todayCell() || {}).a : queue()[0] && WK(queue()[0].w).accent, n = S.sayN || 0;
   if (serious()) return Object.values((S.recov || {})[todayKey()] || {}).includes(2) ? "Бачу, що сьогодні болить. Без жартів: не поспішай, болюче сьогодні не чіпаємо." : "Минулого разу ти писав, що було зле. Як ти зараз? Якщо повториться, зупинись і покажись лікарю.";
   if (!funLv()) return "";
   if (n) return QP.tap[(n - 1) % QP.tap.length];
@@ -2183,7 +2187,7 @@ function openGoal(k){
 async function setGoal(k, w){ const th = Brain.theta(B(), nowKey(k), k, Date.now()); await saveBrain({goals:Object.assign({}, goals(), {[k]:{w, r:S.gr || (goals()[k] || {}).r || 8, at:Date.now(), th0:th ? th.m : null}})}); S.gr = null; const i = goalInfo(k); openSheet(`<h3>Ціль записано</h3>${goalRow(k, i)}<p class="small muted">Дата зсувається після кожного тренування: робиш частіше або додаєш швидше, і вона ближче.</p><button class="btn primary big" data-act="closesheet" type="button">Далі</button>`); keep(); }
 
 /* =================== день у календар =================== */
-const calUrl = v => { const h = v.hour != null ? v.hour : 9, d = new Date(v.day * DAY), p = x => String(x).padStart(2, "0"), hh = Math.floor(h), mm = Math.round((h - hh) * 4) * 15 % 60, ymd = "" + d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate()), q = queue()[0] || {}, a = ymd + "T" + p(hh) + p(mm) + "00", e = ymd + "T" + p(Math.min(23, hh + 1)) + p(mm) + "00"; return "https://calendar.google.com/calendar/render?action=TEMPLATE&text=" + encodeURIComponent("Зал: " + wkName(q.w).toLowerCase()) + "&dates=" + a + "/" + e; };
+const calUrl = v => { const h = v.hour != null ? v.hour : 9, d = new Date(v.day * DAY), p = x => String(x).padStart(2, "0"), hh = Math.floor(h), mm = Math.round((h - hh) * 4) * 15 % 60, ymd = "" + d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate()), q = queue()[0] || {}, a = ymd + "T" + p(hh) + p(mm) + "00", e = ymd + "T" + p(Math.min(23, hh + 1)) + p(mm) + "00"; return "https://calendar.google.com/calendar/render?action=TEMPLATE&text=" + encodeURIComponent("Зал: " + (v.mg ? MG[v.mg] : wkName(v.w || q.w)).toLowerCase()) + "&dates=" + a + "/" + e; };
 
 /* =================== пасхалки =================== */
 const EGGS = {flex:["Подвійний біцепс", "Манекен не любить, коли його лоскочуть"], ans:["Відповідь на все", "Є одне дуже важливе число кілограмів"], owl:["Сова", "Не всі тренуються вдень"], pick:["Перебірливий", "Третій раз у меню"], joke:["Стендап", "Попроси манекена словами"], same:["Метроном", "Однаково, однаково і ще раз однаково"]};
@@ -2226,7 +2230,7 @@ const unitRow = (u, m) => { const e = exOf(u.k), x = AMODE[u.mode]; return `<li>
 function drawReady(){
   const r = S.rd; if (!r) return; const y = $("#sheet .rdy") ? $("#sheet .sheet").scrollTop : 0;
   const qs = [["sleep", "Як спав?", [["2", "Погано"], ["1", "Нормально"], ["0", "Добре"]]], ["stress", "Стрес", [["2", "Високий"], ["1", "Середній"], ["0", "Низький"]]], ["energy", "Енергія", [["2", "Мало"], ["1", "Нормально"], ["0", "Багато"]]], ["pain", "Щось болить гостро?", [["0", "Ні"], ["1", "Так"]]]];
-  const o = rdOpts(r), v = r.v || readyRec(), p = planUnits(r.w, r.m, v, o), c = cntOf(p), acc = WK(r.w).accent, st = acc ? grpState(acc, r) : null, sore = !!st && st.pct < 55, alt = sore ? altSlot(r) : null;
+  const o = rdOpts(r), v = r.v || readyRec(), p = planUnits(r.w, r.m, v, o), c = cntOf(p), acc = WK(r.w).accent, st = acc ? grpState(acc, r) : null, sore = !!st && st.pct < 55, alt = sore && !isSelf() ? altSlot(r) : null;
   const opts = ["full", "light", "short"].concat(adaptChanged(o.plan) ? ["adapt"] : []);
   openSheet(`<div class="rdy m${r.m}"><div><div class="eyebrow">${esc(MODE(r.m).name)}</div><h3>${esc(wkName(r.w))}</h3></div>
     ${o.back ? `<div class="note good"><b>З поверненням після ${nDays(r.days)}.</b> Ваги нижчі приблизно на ${Math.round((1 - o.back) * 100)}%, на підхід менше. За повернення +40 досвіду.</div>` : ""}
@@ -2236,7 +2240,7 @@ function drawReady(){
     ${coachBox(r)}
     ${morningLine()}
     <div class="q"><div>Скільки маєш часу?</div><div class="seg four">${[[30, "30 хв"], [45, "45 хв"], [60, "60 хв"], [0, "Без межі"]].map(([n, l]) => `<button type="button" data-act="rdlim" data-v="${n}" aria-pressed="${(r.limit || 0) === n}">${l}</button>`).join("")}</div></div>
-    ${p.dropped.length ? `<p class="small muted">Щоб встигнути, сьогодні без: ${esc(p.dropped.map(k => exOf(k).name.toLowerCase()).join(", "))}. Вони вирівняються в черзі.</p>` : ""}
+    ${p.dropped.length ? `<p class="small muted">Щоб встигнути, сьогодні без: ${esc(p.dropped.map(k => exOf(k).name.toLowerCase()).join(", "))}.${isSelf() ? "" : " Вони вирівняються в черзі."}</p>` : ""}
     ${sore ? `<div class="note"><b>${MG[acc]} ще не готові.</b> ${st.sore === 2 ? "Ти відмітив, що болять." : "Відновлення приблизно " + st.pct + "%."}${alt ? ` Краще взяти «${esc(wkName(alt.w))}».<br><button class="btn sm" data-act="rdsw" data-w="${esc(alt.w)}" data-m="${esc(alt.m)}" type="button" style="margin-top:8px">Взяти «${esc(wkName(alt.w))} · ${esc(MODE(alt.m).short)}»</button>` : ""}</div>` : ""}
     ${r.deferred ? `<div class="note">«${esc(wkName(r.deferred.w))}» стануть наступними в черзі.</div>` : ""}
     <details class="rdd"${r.open ? " open" : ""}><summary data-act="rdopen">Як ти сьогодні? <span class="muted">За бажанням, журнал підлаштується</span></summary>
@@ -2254,18 +2258,19 @@ function startSession(w, m, variant, readiness, test, plan, deferred, o){
     const k = u.k, e = exOf(k); let arr;
     if (vrList(k).length > 1) vr[k] = vrNow(k);
     if (u.mode !== "ok"){ arr = adaptSets(k, m, u.b.sets[k], u.mode); while (arr.length > u.n) arr.pop(); adapt[k] = u.mode; targets[k] = arr.length + " × " + (arr[0] && arr[0].t ? arr[0].t + (isTime(e) ? " с" : "") : rng(presc(e, m))) + (u.mode === "rec" ? " · відновлювально" : ""); }
-    else { arr = buildSets(k, m, soft ? "light" : "full", u.n, false, f); while (arr.length > u.n && arr.length > 1) arr[0].t ? arr.shift() : arr.pop(); targets[k] = arr[0] && arr[0].t ? schemeOf(k, m).name + " · " + arr.length + " підх." : presTxt(e, m, arr.length); }
+    else { arr = buildSets(k, m, soft ? "light" : "full", u.n, u.plain, f); { const oi = ownItem(w, k), ow = oi && ownKg(oi), tp = Math.max.apply(null, arr.map(x => x.w || 0)); if (ow && hasW(e)) arr.forEach(x => { x.w = roundW(k, (tp ? (x.w || tp) / tp : 1) * ow * (soft ? f : 1)); }); } while (arr.length > u.n && arr.length > 1) arr[0].t ? arr.shift() : arr.pop(); targets[k] = arr[0] && arr[0].t ? schemeOf(k, m).name + " · " + arr.length + " підх." : u.plain ? arr.length + " × " + rng(presc(e, m)) : presTxt(e, m, arr.length); }
     ex[k] = arr; names[k] = e.name; let bl = blocks[blocks.length - 1]; if (!bl || bl._b !== u.b){ bl = {_b:u.b, type:u.b.type, core:u.b.core, items:[], rest:u.rest}; blocks.push(bl); } bl.items.push(k);
   }
   blocks.forEach(b => { delete b._b; });
   const n = new Date(), p2 = x => String(x).padStart(2, "0");
   const fc = {ex:Object.keys(ex), w:{}, min:unitsMin(pu.us)}; for (const k in ex){ const q = ex[k].map(x => x.w || 0), mx = Math.max.apply(null, q); if (mx) fc.w[k] = mx; }
   S.work = {id:"s-" + n.getFullYear() + p2(n.getMonth() + 1) + p2(n.getDate()) + "-" + p2(n.getHours()) + p2(n.getMinutes()), startedAt:Date.now(), status:"active", w, m, variant, readiness:readiness || null, ex, names, targets, blocks, watch:{dur:null, avg:null, max:null, kcal:null}, notes:"", planVersion:(P() && P().version) || 1, app:2, fc};
+  if (isOwn(w)){ S.work.title = wkName(w); const gx = ((S.own || {})[w] || {}).g; if (gx){ fc.ex = gx; fc.g = 1; } }
   if (test) S.work.test = true; if (variant === "adapt") S.work.adapt = adapt; if (deferred) S.work.deferred = deferred; if (Object.keys(vr).length) S.work.vr = vr; if (o.limit) S.work.limit = o.limit; if (o.back) S.work.back = o.back;
   S.inW = true; S.cur = null; S.rest = null; S.D = null; S.prShown = {}; S.askFeel = null; S.prop = null;
   wakeOn(); scheduleSave(); render(); scrollTo(0, 0);
 }
-function begin(test){ const p = S.pend; if (!p) return; S.pend = null; try { localStorage.setItem("tr2-coach", "1"); } catch(e){} closeSheet(); startSession(p.w, p.m, p.v, p.readiness, !!test, p.plan, p.deferred, p.o); }
+function begin(test){ const p = S.pend; if (!p) return; S.pend = null; try { localStorage.setItem("tr2-coach", "1"); } catch(e){} closeSheet(); S.cp = null; cpSave(); if (S.view === "build"){ try { history.replaceState(null, "", "#today"); } catch(e){} S.view = "today"; } startSession(p.w, p.m, p.v, p.readiness, !!test, p.plan, p.deferred, p.o); }
 /* підказка одразу після оцінки підходу */
 function propose(k, i, f){
   const w = S.work, e = exOf(k), a = w.ex[k], x = a[i], j = a.findIndex((q, n) => n > i && !q.d); S.prop = null; if (e.kind !== "weight" || j < 0 || !x.w || a[j].t) return;
@@ -2278,7 +2283,7 @@ const propBar = () => S.prop && S.work && S.work.ex[S.prop.k] ? `<div class="fee
 
 /* =================== головна =================== */
 function viewToday(){
-  const st = stats(), lv = st.lv, qu = queue(), nx = qu[0], wk = WK(nx.w), goal = S.settings.goal || 2, tw = st.weeks[weekStart(Date.now())] || 0, d = pauseDays(), o = {limit:S.settings.limit || 0, back:backOf(d)}, dv = dvOf(), pu = planUnits(nx.w, nx.m, dv, o), cnt = cntOf(pu), last = done()[0], nb = nextBadge(st);
+  const tp = todayCell(), st = stats(), lv = st.lv, qu = tp && tp.w ? [{w:tp.w, m:modeOf(tp.w), pl:1, why:""}].concat(queue().filter(q => q.w !== tp.w)) : queue(), nx = qu[0], wk = WK(nx.w), goal = S.settings.goal || 2, tw = st.weeks[weekStart(Date.now())] || 0, d = pauseDays(), o = {limit:S.settings.limit || 0, back:backOf(d)}, dv = dvOf(), pu = planUnits(nx.w, nx.m, dv, o), cnt = cntOf(pu), last = done()[0], nb = nextBadge(st);
   const active = !S.work && S.sessions.find(s => s.status === "active" && !(S.pending && S.pending.id === s.id)), first = (pu.us[0] || {}).k, rc = recovery(), ar = wk.accent && rc[wk.accent], wl = weightList(), lw = wl[wl.length - 1];
   let h = `<section class="hud span2"><a href="#awards">${ring((st.xp - lv.from) / (lv.to - lv.from), 40, 5, "var(--gold)")}<div><b>Рівень ${lv.n}</b><span>${esc(lv.name)}</span></div></a><div>${icon("flame", "fl")}<div><b>${st.streak}</b><span>${plural(st.streak, "тиждень", "тижні", "тижнів")} поспіль</span></div></div><div>${ring(tw / goal, 40, 5, "var(--good)")}<div><b>${tw}/${goal}</b><span>цього тижня</span></div></div></section>`;
   h += sayBox(greet());
@@ -2287,13 +2292,15 @@ function viewToday(){
   if (S.pending) h += `<section class="card span2" role="status"><div class="eyebrow">Тренування ще не збережене</div><p style="margin:6px 0 12px">${esc(wkName(S.pending.w))}, ${esc(dateLong(S.pending.startedAt))}. Журнал сам пробує зберегти його кожні кілька секунд.${S.saveErr ? " Причина: " + esc(S.saveErr) + "." : ""}</p><button class="btn primary" data-act="pendretry" type="button">Зберегти зараз</button></section>`;
   if (active) h += `<section class="card span2 m${active.m}"><div class="eyebrow">Незавершене тренування</div><p style="margin:6px 0 12px">${esc(wkName(active.w))} · ${esc(MODE(active.m).short)}, ${esc(dateLong(active.startedAt))}${active.test ? " · пробне" : ""}</p><div class="row"><button class="btn primary" data-act="open" data-id="${esc(active.id)}" type="button">Продовжити</button><button class="btn danger" data-act="delsess" data-id="${esc(active.id)}" type="button">Видалити</button></div></section>`;
   if (last && deepUnseen(last)){ const dr = S.deep[last.id], scl = scoreOf(last); h += `<button class="newrev span2" data-act="sess" data-id="${esc(last.id)}" type="button"><span class="sc">${ring(scl.total / 100, 44, 5, "var(--vio)")}<b>${scl.total}</b></span><span><b>${CLAUDE_MARK} Новий розбір від Claude</b><span>${esc(wkName(last.w))}, ${esc(dateLong(last.startedAt))}${dr.verdict ? ". " + esc(dr.verdict) : ""}</span></span><span class="chev" aria-hidden="true">›</span></button>`; }
-  h += `<section class="card mission span2 m${nx.m}"><div class="stage">${first ? stage3(first) : ""}</div>
-    <div><div class="eyebrow">Наступне: ${esc(nx.why)}</div><h2>${esc(wk.name || nx.w)}</h2>
-      <div class="row"><span class="pill ${nx.m}">${esc(MODE(nx.m).short)}</span>${o.back ? `<span class="pill ok">Повернення, легше</span>` : ""}<span class="chip">≈ ${cnt.min} хв</span><span class="chip">${cnt.ex} вправ, ${cnt.sets} підх.</span></div></div>
+  h += missTip(); if (!isSelf() && tp && tp.mg) h += mgCard(tp); if (isSelf()) h += (tp && tp.w ? "" : ownHome(tp));
+  if (!isSelf() || (tp && tp.w)) h += `<section class="card mission span2 m${nx.m}"><div class="stage">${first ? stage3(first) : ""}</div>
+    <div><div class="eyebrow">${nx.pl ? "План на сьогодні" : "Наступне: " + esc(nx.why)}</div><h2>${esc(wk.name || nx.w)}</h2>
+      <div class="row"><span class="pill ${nx.m}">${esc(MODE(nx.m).short)}</span>${o.back ? `<span class="pill ok">Повернення, легше</span>` : ""}<span class="chip">≈ ${cnt.min} хв</span><span class="chip">${nEx(cnt.ex)}, ${cnt.sets} підх.</span></div></div>
     ${ar && ar.pct < 60 ? `<div class="note wide">${MG[wk.accent]}: відновлення приблизно ${ar.pct}%. Перед стартом запропоную легше або інше.</div>` : ""}
     <button class="btn primary big wide" data-act="ready" data-w="${esc(nx.w)}" data-m="${esc(nx.m)}" type="button">Почати тренування</button>
     <details class="wide"><summary class="small">Вправи й ваги</summary><p class="tiny muted" style="margin:6px 0">Звичне ставлю частіше, забуте підіймаю вище. Відсоток показує, наскільки я певен, що ти це зробиш.</p><ul class="exlist">${pu.us.map(u => { const sg = hasW(exOf(u.k)) ? suggest(u.k, nx.m) : null; return `<li><button class="exrow" data-act="ex" data-k="${esc(u.k)}" type="button">${thumb(u.k)}<span><b>${esc(exOf(u.k).name)}</b><span>${pickWhy(u.k)}${pOf(u.k, nx.w)}</span></span><span class="t">${u.n} × ${rng(presc(exOf(u.k), nx.m))}${sg && sg.weight ? "<br>" + fmt(roundW(u.k, sg.weight * Math.min(dv === "light" ? .9 : 1, o.back || 1))) + " кг" : ""}</span></button></li>`; }).join("")}</ul></details>
-    <details class="wide"><summary class="small">Далі в черзі</summary><div class="qlist">${qu.slice(1).map(q => `<button data-act="ready" data-w="${esc(q.w)}" data-m="${esc(q.m)}" type="button"><span><b>${esc(wkName(q.w))}</b><span>${esc(q.why)}</span></span><span class="pill ${q.m}">${esc(MODE(q.m).short)}</span></button>`).join("")}</div><p class="tiny muted" style="margin-top:6px">Першим стоїть те, чого найдовше не було. Можна взяти будь-яке.</p></details></section>`;
+    ${isSelf() ? "" : `<details class="wide"><summary class="small">Далі в черзі</summary><div class="qlist">${qu.slice(1).map(q => `<button data-act="ready" data-w="${esc(q.w)}" data-m="${esc(q.m)}" type="button"><span><b>${esc(wkName(q.w))}</b><span>${esc(q.why)}</span></span><span class="pill ${q.m}">${esc(MODE(q.m).short)}</span></button>`).join("")}</div><p class="tiny muted" style="margin-top:6px">Першим стоїть те, чого найдовше не було. Можна взяти будь-яке.</p><button class="btn sm" data-act="bnew" type="button" style="margin-top:8px">Скласти своє тренування</button></details>`}</section>`;
+  if (isSelf() && tp && tp.w) h += ownHome(tp);
   h += recapCard() + fcCard() + insCard() + recCard();
   h += bwCard(false);
   { const am = weekActMin(), ag = S.settings.actGoal || 150, la = acts()[0];
@@ -2321,6 +2328,7 @@ function openEx(k){
     ${e.machine ? `<h4>Тренажер і налаштування</h4><p>${esc(e.machine)}</p>` : ""}${e.note ? `<p class="small muted">${esc(e.note)}</p>` : ""}
     ${e.kind === "weight" ? `<button class="btn" data-act="why" data-k="${esc(k)}" type="button">Чому така вага?</button>` : ""}
     ${canVr(k) ? `<button class="btn" data-act="vr" data-k="${esc(k)}" type="button">⚙ ${multi ? "Тренажер: " + esc(vrName(k)) : "Є ще один такий тренажер?"}</button>` : ""}
+    ${S.view === "build" && !S.inW && S.cp ? `<button class="btn primary big" type="button" data-act="badd" data-k="${esc(k)}">${S.cp.it.some(x => x.k === k) ? "Прибрати з тренування" : "Додати в тренування"}</button>` : ""}
     <h4>Моя нотатка</h4><div class="inl"><input id="note-${esc(k)}" type="text" placeholder="Напр.: сидіння 4, вузька рукоять" value="${esc(nt)}" aria-label="Моя нотатка до вправи"><button class="btn sm" data-act="savenote" data-k="${esc(k)}" type="button">Зберегти</button></div>
     ${e.base ? "" : `<h4>Як часто давати</h4><div class="seg">${[[1, "Частіше"], [0, "Як є"], [-2, "Не давати"]].map(([v, l]) => `<button type="button" data-act="pref" data-k="${esc(k)}" data-v="${v}" aria-pressed="${pf === v}">${l}</button>`).join("")}</div>`}
     ${e.kind === "weight" ? goalBtn(k) : ""}
@@ -2366,7 +2374,7 @@ async function act2(act, b){
     case "padgoal": openPad({title:"Бажана вага тіла", unit:"кг", dec:true, step:.5, val:S.settings.bw || null, set:async x => { const n = Object.assign({}, S.settings); if (x >= 45 && x <= 200) n.bw = x; else delete n.bw; S.settings = n; S.rev++; await saveDoc("settings/main", n, n.bw ? "Ціль записано" : "Ціль прибрано"); keep(); }}); return true;
     case "hab": { const td = todayKey(), f = b.dataset.f, next = Object.assign({}, S.habits), day = Object.assign({}, next[td]); if (day[f]) delete day[f]; else day[f] = 1; next[td] = day; S.habits = next; buzz(10); keep(); saveDoc("metrics/habits", {e:next}); return true; }
     case "why": openWhy(k); return true;
-    default: return (await act4(act, b)) || act3(act, b);
+    default: return (await act5(act, b)) || (await act4(act, b)) || act3(act, b);
     case "fun": S.settings = Object.assign({}, S.settings, {fun:+v}); S.rev++; keep(); saveDoc("settings/main", S.settings); return true;
   }
   return false;
@@ -2382,8 +2390,18 @@ const TOURS = {
     [".mission details", "Вправи й ваги", "Розгорни, щоб побачити весь список. Ваги на старті легкі, це лише орієнтир. Торкнись вправи, щоб подивитися техніку."],
     [".rc3", "Відновлення", "Зелене готове, жовте й червоне ще відпочиває. Торкнись і познач, якщо щось болить."],
     ["nav.tab", "Розділи журналу", "План, прогрес, нагороди і твої дані. У «Дані» раз на кілька тренувань зберігай копію: усі записи лежать лише в цьому телефоні."]]; },
-  plan:() => [
-    [null, "Твій план", "Тут усі тренування по колу. Перша вправа постійна, решту журнал чергує сам."],
+  own:() => [
+    [null, gg("Тут ти складаєш сам", "Тут ти складаєш сама"), "Обираєш вправи з бази, а журнал ставить підходи й вагу, веде тренування і запам'ятовує твій вибір."],
+    [".mission .btn.primary", "Перше тренування", "Обери 4–7 вправ. Можна скласти зараз, а піти в зал іншого дня: тренування збережеться в план."],
+    [".kn3", "Як я вчуся", "Після третього тренування підказуватиму вправи, а десь із шостого пропонуватиму ціле тренування. Його завжди можна змінити."],
+    [".rc3", "Відновлення", "Зелене готове, жовте й червоне ще відпочиває. Торкнись і познач, якщо щось болить."],
+    ["nav.tab", "Розділи журналу", "У «Плані» можна розписати тиждень. У «Дані» раз на кілька тренувань зберігай копію: усі записи лежать лише в цьому телефоні."]],
+  build:() => [
+    ["#bTwo", "Обери м'язи", "Торкнись м'яза на тілі або групи нижче, і лишаться потрібні вправи."],
+    ["#bLs .brow", "Додай вправу", "«+» додає в тренування. Торкнись назви, щоб побачити техніку."],
+    ["#bTray", "Перевір і збережи", "Тут видно, скільки це хвилин. У «Переглянути» можна змінити підходи, вагу й порядок, зберегти в план або почати."]],
+  week:() => [
+    [".wdays", "План на тиждень", "Торкнись дня, щоб додати чи змінити тренування. Щоб перенести на інший день, тягни за крапки."],
     ["details.slot", "Вибір вправ", "Розгорни, щоб побачити, з чого обирає журнал. У картці вправи можна сказати «Частіше» або «Не давати»."]],
   progress:() => [[null, "Твій прогрес", "Після першого тренування тут з'являться графіки, рекорди й календар. Дані з годинника можна додати за бажанням, без них усе працює."]],
   data:() => [["[data-z=\"backup\"]", "Не загуби записи", "Записи є лише в цьому телефоні. Збережи копію у «Файли» або на хмарний диск, і їх можна буде відновити."], ["[data-z=\"onbedit\"]", "Можна все змінити", "Тут міняються мета, час, акцент і гриф. План перескладеться, історія лишиться."]],
@@ -2400,7 +2418,7 @@ function saveTips(o){ S.settings = Object.assign({}, S.settings, {tips:Object.as
 function tourKey(){
   if (S.onb || !P() || !S.ldS || !$("#sheet").hidden || !(S.profile || {}).sex) return null;
   if (S.work && S.inW) return S.work.status !== "active" || S.wmode === "list" ? null : S.rest ? (document.querySelector(".rest .feelbar:not(.prop)") ? "rest" : null) : document.querySelector(".steppers") ? "step" : document.querySelector('[data-act="warm"]') ? "warm" : null;
-  return TOURS[S.view] ? S.view : null;
+  const v = S.view === "today" && isSelf() ? "own" : S.view === "plan" ? "week" : S.view; return TOURS[v] ? v : null;
 }
 function tourMaybe(){
   if (S.tour || S.tourT || tips().off) return; const k = tourKey(); if (!k || tips()[k]) return;
@@ -2414,7 +2432,7 @@ function tourStart(k){
 function tourDraw(){
   const T = S.tour, [sel, h, t] = T.list[T.i], last = T.i === T.list.length - 1, pop = T.el.querySelector(".tpop");
   pop.innerHTML = `<button class="tx" data-t="end" type="button" aria-label="Закрити підказки">✕</button><h3 id="tourh">${esc(h)}</h3><p>${esc(t)}</p><div class="tnav">${T.list.length > 1 ? `<span class="tdots" aria-label="${T.i + 1} з ${T.list.length}">${T.list.map((x, i) => `<i class="${i === T.i ? "on" : ""}"></i>`).join("")}</span>` : ""}<button class="btn primary" data-t="next" type="button">${last ? "Зрозуміло" : "Далі"}</button></div><button class="toff" data-t="off" type="button">Не показувати підказки</button>`;
-  const e = sel && document.querySelector(sel); if (e && !e.closest("nav")){ const r = e.getBoundingClientRect(); scrollBy(0, r.top - Math.max(70, (innerHeight - Math.min(r.height, innerHeight * .5)) * .32)); }
+  const e = sel && document.querySelector(sel); if (e && !e.closest("nav,.btray")){ const r = e.getBoundingClientRect(); scrollBy(0, r.top - Math.max(70, (innerHeight - Math.min(r.height, innerHeight * .5)) * .32)); }
   tourPlace(); pop.querySelector(".tnav .btn").focus({preventScroll:true});
 }
 function tourPlace(){
@@ -2457,8 +2475,7 @@ document.addEventListener("click", async ev => {
     case "pendretry": toast("Зберігаю…"); pendFlush(); break;
     case "reload": location.reload(); break;
     case "cok": { const fn = S.confirmFn; closeSheet(); if (fn) fn(); break; }
-    case "ready": { S.pd = pauseDays(); const last = done()[0], td = (S.recov || {})[todayKey()] || {}, sore = {}; for (const g in td) if (td[g]) sore[g] = td[g];
-      S.rd = {w:b.dataset.w, m:b.dataset.m, sleep:null, stress:null, energy:null, pain:null, sore, days:S.pd, limit:S.settings.limit || 0}; drawReady(); break; }
+    case "ready": openReady(b.dataset.w, b.dataset.m); break;
     case "rdsore": if (S.rd){ S.rd.v = null; const g = b.dataset.g, v = ((S.rd.sore[g] || 0) + 1) % 3; if (v) S.rd.sore[g] = v; else delete S.rd.sore[g]; drawReady(); } break;
     case "rdsw": if (S.rd){ if (!S.rd.deferred) S.rd.deferred = {w:S.rd.w, m:S.rd.m, after:0}; S.rd.w = b.dataset.w; S.rd.m = b.dataset.m; S.rd.v = null; drawReady(); } break;
     case "go": begin(b.dataset.test === "1"); break;
@@ -2555,6 +2572,284 @@ document.addEventListener("click", async ev => {
     case "del": confirmBox("Видалити тренування? Повернути його не вийде.", "Видалити тренування", async () => { const id = w.id; clearTimeout(saveTimer); dirty = false; try { await S.db.doc("sessions/" + id).delete(); } catch(e){} S.sessions = S.sessions.filter(s => s.id !== id); S.rev++; clearBackup(); S.work = null; S.inW = false; S.rest = null; wakeOff(); render(); toast("Видалено"); }); break;
   }
 });
+
+/* =================== СВОЇ ТРЕНУВАННЯ, НАВЧАННЯ НА ВИБОРІ І ПЛАН НА ТИЖДЕНЬ ===================
+   Своє тренування живе в overrides/own як {n:назва, m:режим, it:[{k, s?, w?, at?}], sv:збережене, g:що пропонував журнал}. s і w є лише тоді, коли людина їх змінила.
+   План на тиждень: overrides/week {rep, tpl, wk:{понеділок:{d}}}, де d — дні 0–6: {w} тренування, {mg} лише м'язи, {x:1} відпочинок, sk — пропущено.
+   Вподобання окремо не зберігаємо: пропозиція щоразу виводиться з історії. */
+const gg = (m, f) => GIRL ? f : m, isSelf = () => (S.profile || {}).way === "self", isOwn = w => /^o-/.test(w || "");
+const MGO = {legs:"ноги", chest:"груди", back:"спину", shoulders:"плечі", arms:"руки", abs:"прес"}, MGG = {legs:"Ніг", chest:"Грудей", back:"Спини"};
+const DN = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"], DA = ["понеділок", "вівторок", "середу", "четвер", "п'ятницю", "суботу", "неділю"], DI = ["У понеділок", "У вівторок", "У середу", "У четвер", "У п'ятницю", "У суботу", "У неділю"];
+const nEx = n => n + " " + plural(n, "вправа", "вправи", "вправ"), nTr = n => n + " " + plural(n, "тренування", "тренування", "тренувань"), nTimes = n => n + " " + plural(n, "раз", "рази", "разів");
+const allowed = k => { const e = ((P() || {}).exercises || {})[k]; return !!e && !e.off; };
+/* головна група м'язів: прес і руки лише тоді, коли більше нічого немає */
+function domOf(l){ const c = {}; l.forEach(([k, n]) => { const g = mgOf(k); if (MG[g]) c[g] = (c[g] || 0) + n; }); const ks = Object.keys(c).sort((a, b) => c[b] - c[a]); return ks.find(g => g !== "abs" && g !== "arms") || ks[0] || "legs"; }
+function autoName(ks){ const c = {}; ks.forEach(k => { const g = mgOf(k); if (MG[g] && g !== "abs") c[g] = (c[g] || 0) + 1; }); const t = Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 2); return !t.length ? (ks.length ? MG.abs : "Своє тренування") : MG[t[0]] + (t[1] ? " й " + MG[t[1]].toLowerCase() : ""); }
+let _rest = null;
+function restOf(k, i){
+  if (!_rest){ _rest = {}; [window.ZT_LIB && window.ZT_LIB.workouts, window.ZT_LIB && window.ZT_LIB.girl, (P() || {}).workouts].forEach(W => { for (const w in (W || {})) W[w].blocks.forEach((b, bi) => b.items.forEach(it => (typeof it === "string" ? [it] : it.pool).forEach(q => { if (b.restSec && (bi || !_rest[q])) _rest[q] = b.restSec; }))); }); }
+  const r = _rest[k] || {S:90, V:60}, big = r.S > 105; return big ? {S:i ? 150 : 180, V:i ? 105 : 120} : {S:r.S, V:GIRL && r.V > 60 ? r.V - 15 : r.V};
+}
+const ownN = (x, m) => x.s || nSets(x.k, m, ((P() || {}).setsBy || {})[x.k]);
+const ownPlain = (x, m) => { const sc = schemeOf(x.k, m); return !!(sc && x.s && x.s !== sc.sets.length); };
+const ownUnits = (it, m) => it.map((x, i) => ({k:x.k, n:ownN(x, m), rest:restOf(x.k, i)[m] || 90}));
+const ownMin = (it, m) => it.length ? unitsMin(ownUnits(it, m)) : 0;
+const ownTxt = (x, m) => { const e = exOf(x.k); return ownPlain(x, m) || !schemeOf(x.k, m) ? ownN(x, m) + " × " + rng(presc(e, m)) + (isTime(e) ? " с" : "") + (e.perSide ? " / бік" : "") : presTxt(e, m); };
+/* своя вага діє, доки вправу не зроблено; далі рахує журнал */
+const ownKg = x => x.w && !(lastUse(x.k) > (x.at || 0)) ? x.w : null;
+const kgOf = (x, m) => { if (!hasW(exOf(x.k))) return null; const o = ownKg(x); if (o) return o; const g = suggest(x.k, m); return g.weight || null; };
+const kgTxt = (x, m) => { const w = kgOf(x, m); return w ? fmt(w) + " кг" : exOf(x.k).kind === "weight" ? "вагу підбереш" : "власна вага"; };
+function ownWK(w){
+  if (S._owRev !== S.rev){ S._ow = {}; S._owRev = S.rev; } if (S._ow[w]) return S._ow[w];
+  const d = (S.own || {})[w], G = (P() || {}).groups || {}; let o;
+  if (!d){ const s = S.sessions.find(x => x.w === w); o = {name:(s && s.title) || "Своє тренування", own:1, accent:s ? domOf(orderKeys(s).map(k => [k, s.ex[k].length])) : null, blocks:[]}; }
+  else { const it = d.it.filter(x => ((P() || {}).exercises || {})[x.k]), core = Math.max(3, Math.ceil(it.length * .6)); o = {name:d.n, own:1, accent:domOf(it.map(x => [x.k, x.s || 3])), it, blocks:it.map((x, i) => ({type:G[exOf(x.k).grp] || "Вправа", core:i < core, items:[x.k], restSec:restOf(x.k, i)}))}; }
+  return S._ow[w] = o;
+}
+const ownResolve = w => { const o = ownWK(w); return o.blocks.map((b, i) => { const x = o.it[i]; return {type:b.type, core:b.core, own:1, items:[x.k], sets:x.s ? {[x.k]:x.s} : ((P() || {}).setsBy || {})[x.k] ? {[x.k]:P().setsBy[x.k]} : {}, light:{}, restSec:b.restSec}; }); };
+const ownItem = (w, k) => { const d = isOwn(w) && (S.own || {})[w]; return d ? d.it.find(x => x.k === k) : null; };
+const flipM = m => m === "S" ? "V" : "S";
+const modeFor = acc => { const s = done().find(s => WK(s.w).accent === acc); return s ? flipM(s.m) : "V"; };
+const modeOf = w => { const s = done().find(s => s.w === w); if (s) return flipM(s.m); if (isOwn(w)) return ((S.own || {})[w] || {}).m || "V"; const q = queue().find(q => q.w === w); return q ? q.m : "V"; };
+async function ownPut(d, id){
+  const o = Object.assign({}, S.own), used = {}; S.sessions.forEach(s => { used[s.w] = 1; }); JSON.stringify(S.week || {}).replace(/"(o-[\w]+)"/g, (m, x) => { used[x] = 1; return m; });
+  for (const k in o) if (!o[k].sv && !used[k] && k !== id && Date.now() - (o[k].at || 0) > 14 * DAY) delete o[k];
+  id = id || "o-" + Date.now().toString(36) + Math.floor(Math.random() * 36).toString(36); o[id] = Object.assign({}, d, {at:Date.now()}); S.own = o; S.rev++;
+  return await saveDoc("overrides/own", {defs:o}) ? id : null;
+}
+const savedOwn = () => Object.keys(S.own || {}).filter(k => S.own[k].sv).sort((a, b) => S.own[b].at - S.own[a].at);
+
+/* ---------- що людина любить: вчимося з історії ---------- */
+const didOf = s => orderKeys(s).filter(k => (s.ex[k] || []).some(x => x.d));
+const hist = () => memo("ohist", () => done().slice(0, 40).filter(s => Date.now() - s.startedAt < 150 * DAY).map(s => { const ks = didOf(s); return {t:s.startedAt, ks, a:domOf(ks.map(k => [k, s.ex[k].filter(x => x.d).length]))}; }).filter(h => h.ks.length).reverse());
+function guessOwn(h, o){
+  o = o || {}; const now = o.now || Date.now(), cl = {}; h.forEach((s, i) => { (cl[s.a] = cl[s.a] || []).push(i); });
+  let a = o.only; if (!a){ const rc = o.now ? {} : recovery(), l = Object.keys(cl).sort((x, y) => h[cl[x][cl[x].length - 1]].t - h[cl[y][cl[y].length - 1]].t), fr = l.filter(g => !(o.avoid || {})[g] && !(rc[g] && rc[g].pct < 55)), c = fr.length ? fr : l; if (!c.length) return null; a = c[(o.skip || 0) % c.length]; }
+  const ii = cl[a]; if (!ii) return null; const sc = {}, ps = {}, nn = {}, pr = S.prefs || {};
+  ii.forEach((i, j) => h[i].ks.forEach((k, p) => { if (!allowed(k) || pr[k] === -2) return; const d = Math.pow(.8, ii.length - 1 - j); sc[k] = (sc[k] || 0) + d * (pr[k] === 1 ? 1.3 : 1); nn[k] = (nn[k] || 0) + 1; (ps[k] = ps[k] || []).push(p / h[i].ks.length); }));
+  const last4 = ii.slice(-4).map(i => h[i].ks.length).sort((x, y) => x - y), len = Math.max(1, last4[Math.floor(last4.length / 2)]), av = k => ps[k].reduce((x, y) => x + y, 0) / ps[k].length, why = {};
+  let ks = Object.keys(sc).sort((x, y) => sc[y] - sc[x]).slice(0, len).sort((x, y) => av(x) - av(y));
+  ks.forEach(k => { why[k] = ii.length < 2 ? "було минулого разу" : nn[k] === ii.length ? "є щоразу, коли робиш " + MGO[a] : "було " + nTimes(nn[k]) + " із " + ii.length; });
+  if (o.alt){ const L = P().exercises; ks = ks.map((k, i) => { if (i % 2 === 0 && ks.length > 1) return k; const c = Object.keys(L).filter(x => allowed(x) && L[x].grp === L[k].grp && !ks.includes(x) && !nn[x] && pr[x] !== -2).sort((x, y) => rankOf(y) - rankOf(x))[0]; if (!c || why[c]) return k; why[c] = "нове, замість «" + L[k].name + "»"; return c; }); }
+  if (o.short && ks.length > 3) ks = ks.slice(0, Math.max(3, ks.length - 2));
+  return ks.length ? {a, ks, why, ago:Math.max(0, daysAgo(h[ii[ii.length - 1]].t))} : null;
+}
+/* перевірка чесна: кожне з трьох останніх тренувань вгадуємо лише за тим, що було до нього */
+const knowOwn = () => memo("oknow", () => { const h = hist(); let hit = 0, all = 0, n = 0; for (let i = Math.max(1, h.length - 3); i < h.length; i++){ const g = guessOwn(h.slice(0, i), {only:h[i].a, now:h[i].t}); if (!g) continue; n++; h[i].ks.forEach(k => { all++; if (g.ks.includes(k)) hit++; }); } return {hit, all, n, pct:all ? Math.round(hit / all * 100) : 0}; });
+function withEx(k, has){ const c = {}; hist().forEach(h => { if (h.ks.includes(k)) h.ks.forEach(x => { if (x !== k && !has.includes(x) && allowed(x) && (S.prefs || {})[x] !== -2) c[x] = (c[x] || 0) + 1; }); }); return Object.keys(c).filter(x => c[x] > 1).sort((a, b) => c[b] - c[a]).slice(0, 2).map(x => [x, c[x]]); }
+function gapOwn(has){
+  const h = hist(); if (h.length < 4) return null; let b = null, r = recovery(); const mg = {}; has.forEach(k => { mg[mgOf(k)] = 1; });
+  for (const g in MGG){ if (mg[g] || (r[g] && r[g].pct < 85)) continue; const l = h.slice().reverse().find(s => s.ks.some(k => mgOf(k) === g)), d = l ? daysAgo(l.t) : 999; if (d >= 12 && (!b || d > b.d)) b = {g, d}; }
+  if (!b) return null; const L = P().exercises, k = Object.keys(L).filter(x => allowed(x) && mgOf(x) === b.g && !/^(calves|grip)$/.test(L[x].grp) && (S.prefs || {})[x] !== -2).sort((x, y) => (habit()[y] || {n:0}).n - (habit()[x] || {n:0}).n || (MAINS_(b.g).includes(y) ? 1 : 0) - (MAINS_(b.g).includes(x) ? 1 : 0))[0]; return k ? Object.assign(b, {k}) : null;
+}
+const MAINS_ = g => ({legs:["legpress", "goblet", "squat", "smithsquat"], chest:["chestpress", "bench", "dbbench", "pushup"], back:["latpd", "row", "closelat"], shoulders:["dbpress", "lateral"], arms:["curl", "pushdown"], abs:["crunch", "plank"]})[g] || [];
+/* добір вправ на групу м'язів, коли історії ще мало: по одній з різних слотів програми */
+function fillFor(g){
+  const own = guessOwn(hist(), {only:g}); if (own && hist().filter(h => h.a === g).length >= 2) return own.ks;
+  const L = P().exercises, out = [], ok = x => allowed(x) && !out.includes(x) && (S.prefs || {})[x] !== -2, best = l => l.filter(ok).sort((x, y) => (MAINS_(g).includes(y) ? 1 : 0) - (MAINS_(g).includes(x) ? 1 : 0) || rankOf(y) - rankOf(x))[0], N = g === "abs" ? 4 : 5;
+  Object.keys(P().workouts).sort((a, b) => (WK(b).accent === g ? 1 : 0) - (WK(a).accent === g ? 1 : 0)).forEach(w => WK(w).blocks.forEach(b => b.items.forEach(it => { const pool = typeof it === "string" ? [it] : it.pool; if (out.length < N && mgOf(pool[0]) === g){ const k = best(pool); if (k) out.push(k); } })));
+  while (out.length < N){ const cnt = x => out.filter(y => L[y].grp === L[x].grp).length, k = Object.keys(L).filter(x => ok(x) && mgOf(x) === g).sort((x, y) => cnt(x) - cnt(y) || rankOf(y) - rankOf(x))[0]; if (!k) break; out.push(k); }
+  if (g !== "abs" && out.length){ const k = best(Object.keys(L).filter(x => L[x].grp === "abs")); if (k) out.push(k); } return out;
+}
+
+/* ---------- конструктор ---------- */
+/* спершу головні вправи, далі ті, що є в програмах, далі решта */
+let _pop = null; const pop = k => { if (!_pop){ _pop = {}; const W = window.ZT_LIB && window.ZT_LIB.workouts || P().workouts; for (const w in W) W[w].blocks.forEach((b, i) => b.items.forEach(it => (typeof it === "string" ? [it] : it.pool).forEach((q, j) => { _pop[q] = Math.max(_pop[q] || 0, 20 - i - j); }))); ["chest", "back", "legs", "shoulders", "arms"].forEach(g => MAINS_(g).forEach((q, j) => { _pop[q] = 60 - j; })); } return _pop[k] || 0; };
+const GORD = ["chest", "back", "quads", "hams", "delts", "biceps", "triceps", "abs", "calves", "grip"];
+const cpSave = () => { try { if (S.cp && S.cp.it.length) localStorage.setItem("tr2-cp", JSON.stringify(S.cp)); else localStorage.removeItem("tr2-cp"); } catch(e){} };
+const cpLoad = () => { if (!S.cp){ try { const c = JSON.parse(localStorage.getItem("tr2-cp") || "null"); if (c && Array.isArray(c.it) && c.it.every(x => exOf(x.k).name !== x.k)) S.cp = c; } catch(e){} } if (!S.cp) S.cp = {it:[], n:"", m:null, now:1}; return S.cp; };
+const cpM = () => S.cp.m || (S.cp.it.length ? modeFor(domOf(S.cp.it.map(x => [x.k, x.s || 3]))) : "V");
+const cpName = () => S.cp.n || autoName(S.cp.it.map(x => x.k));
+function openBuild(c, g){ S.cp = Object.assign({it:[], n:"", m:null}, c); S.bq = {g:g || null, q:"", hide:{}}; cpSave(); closeSheet(); if (S.view === "build") render(); else location.hash = "#build"; scrollTo(0, 0); }
+const itemsOf = (w, m) => isOwn(w) && (S.own || {})[w] ? S.own[w].it.map(x => Object.assign({}, x)) : planUnits(w, m, "full").us.map(u => u.n === nSets(u.k, m) ? {k:u.k} : {k:u.k, s:u.n});
+const itemsOfSess = s => didOf(s).filter(allowed).map(k => { const n = s.ex[k].filter(x => x.d).length; return n === nSets(k, s.m) || n < 2 ? {k} : {k, s:Math.min(6, n)}; });
+const BG = ["_", "quads", "hams", "calves", "chest", "back", "delts", "biceps", "triceps", "grip", "abs"];
+const bgPos = (i, v) => `background-image:url(${TP}_g.webp);background-position:${i * 10}% ${v * 100}%`;
+const bodyG = (v, on, fl) => `<span class="bdg" style="${bgPos(0, v)}">${BG.slice(1).filter(g => on[g] || fl === g).map(g => `<i class="${fl === g && !on[g] ? "fl" : ""}" style="${bgPos(BG.indexOf(g), v)};opacity:${fl === g ? 1 : Math.min(1, .45 + on[g] * .07)}"></i>`).join("")}</span>`;
+let gcv = null; function gLoad(){ if (gcv !== null) return; gcv = 0; const im = new Image(); im.onload = () => { try { const c = document.createElement("canvas"); c.width = 3300; c.height = 1120; const x = c.getContext("2d", {willReadFrequently:true}); x.drawImage(im, 0, 0); x.getImageData(0, 0, 1, 1); gcv = x; } catch(e){} }; im.src = TP + "_g.webp"; }
+function gHit(v, x, y){ if (!gcv) return null; let b = null, bs = 1500; for (let i = 1; i < BG.length; i++){ const a = gcv.getImageData(i * 300 + Math.max(0, x - 4), v * 560 + Math.max(0, y - 4), 9, 9).data; let s = 0; for (let j = 3; j < a.length; j += 4) s += a[j]; if (s > bs){ bs = s; b = BG[i]; } } return b; }
+const bOn = () => { const m = cpM(), o = {}; S.cp.it.forEach(x => { const g = exOf(x.k).grp; o[g] = (o[g] || 0) + ownN(x, m); }); return o; };
+const bRow = (k, sub, m) => { const on = S.cp.it.some(x => x.k === k), e = exOf(k); return `<div class="brow"><button type="button" class="bth" data-act="ex" data-k="${esc(k)}" aria-label="Техніка: ${esc(e.name)}">${thumb(k)}</button><button type="button" class="bnm" data-act="ex" data-k="${esc(k)}"><b>${esc(e.name)}</b><span>${sub}</span></button><button type="button" class="badd${on ? " on" : ""}" data-act="badd" data-k="${esc(k)}" aria-pressed="${on}" aria-label="${esc(e.name)}">${on ? "✓" : "+"}</button></div>`; };
+function bList(){
+  const L = P().exercises, H = habit(), q = S.bq.q.trim().toLowerCase(), m = cpM(), pr = S.prefs || {}, n = k => (H[k] || {}).n || 0, f = k => (!S.bq.g || L[k].grp === S.bq.g) && (!q || L[k].name.toLowerCase().includes(q));
+  const ks = Object.keys(L).filter(k => !L[k].off && f(k)).sort((a, b) => (pr[a] === -2) - (pr[b] === -2) || n(b) - n(a) || pop(b) - pop(a)), off = Object.keys(L).filter(k => L[k].off && f(k));
+  return (ks.length ? ks.map(k => bRow(k, esc(ownTxt({k}, m)) + " · " + esc(kgTxt({k}, m)) + (n(k) ? ` · робив ${nTimes(n(k))}` : ""))).join("") : `<p class="muted" style="padding:14px 0">Нічого не знайшов. Спробуй інше слово або групу.</p>`) + (off.length ? `<p class="tiny muted" style="padding:12px 0">Ще ${nEx(off.length)} приховано через твою анкету: складні для початку або навантажують те, що ти просив берегти.</p>` : "");
+}
+function bTips(){
+  const it = S.cp.it, has = it.map(x => x.k), l = has[has.length - 1], w = l && hist().length >= 3 ? withEx(l, has) : [], g = it.length && !S.bq.hide.gap ? gapOwn(has) : null;
+  return (w.length ? `<div class="btip k"><p>Разом із «${esc(exOf(l).name)}» ти зазвичай береш:</p>${w.map(([k, n]) => bRow(k, nTimes(n) + " разом")).join("")}</div>` : "") + (g ? `<div class="btip"><p>${MGG[g.g]} не було ${g.d > 150 ? "давно" : nDays(g.d)}. Додати одну вправу?</p><div class="row"><button class="btn sm" type="button" data-act="badd" data-k="${esc(g.k)}">+ ${esc(exOf(g.k).name)}</button><button class="lnk" type="button" data-act="bhide">Не треба</button></div></div>` : "");
+}
+const bTray = () => { const it = S.cp.it, m = cpM(); return `<div><b>${it.length ? nEx(it.length) + " · ≈ " + ownMin(it, m) + " хв" : "Поки порожньо"}</b><span>${it.length ? esc(cpName()) : "Додай першу вправу кнопкою «+»"}</span></div><button class="btn primary" type="button" data-act="brev"${it.length ? "" : " disabled"}>Переглянути</button>`; };
+const bBodies = () => { const on = bOn(); return [0, 1].map(v => `<button type="button" data-act="bbody" data-v="${v}" aria-label="${v ? "Тіло ззаду" : "Тіло спереду"}. Торкнись м'яза, щоб побачити вправи">${bodyG(v, on, S.bq.g)}</button>`).join(""); };
+function viewBuild(){
+  const c = cpLoad(), G = P().groups || {}, d = done()[0]; S.bq = S.bq || {g:null, q:"", hide:{}}; gLoad();
+  return `<section class="bld span2"><div class="bhd"><button class="ib" type="button" data-act="bback" aria-label="Назад">‹</button><h2>${c.day ? "Тренування на " + dayTxt(c.day) : "Складаємо тренування"}</h2></div>
+    <div class="btwo" id="bTwo">${bBodies()}</div>
+    <div id="bQuick">${!c.it.length && d ? `<div class="grid2"><button class="btn" type="button" data-act="blast">Повторити минуле</button><button class="btn" type="button" data-act="bguess">Запропонуй мені</button></div>` : ""}</div>
+    <div class="chips" id="bChips"><button type="button" data-act="bgrp" data-v="" aria-pressed="${!S.bq.g}">Усі</button>${GORD.filter(g => G[g]).map(g => `<button type="button" data-act="bgrp" data-v="${g}" aria-pressed="${S.bq.g === g}">${esc(G[g])}</button>`).join("")}</div>
+    <div id="bTips">${bTips()}</div>
+    <input class="bsr" id="bq" data-in="bq" type="search" autocomplete="off" placeholder="Пошук вправи" aria-label="Пошук вправи" value="${esc(S.bq.q)}">
+    <div id="bLs">${bList()}</div></section><div class="btray" id="bTray">${bTray()}</div>`;
+}
+/* оновлюємо лише те, що змінилось, щоб список не стрибав */
+function bSync(list){
+  if (!$("#bTwo")) return; cpSave(); $("#bTwo").innerHTML = bBodies(); $("#bTips").innerHTML = bTips(); $("#bTray").innerHTML = bTray(); if (S.cp.it.length) $("#bQuick").innerHTML = "";
+  document.querySelectorAll("#bChips button").forEach(b => b.setAttribute("aria-pressed", (b.dataset.v || null) === S.bq.g)); if (list){ $("#bLs").innerHTML = bList(); return; }
+  document.querySelectorAll("#bLs .badd").forEach(b => { const on = S.cp.it.some(x => x.k === b.dataset.k); if (on !== b.classList.contains("on")){ b.classList.toggle("on", on); b.textContent = on ? "✓" : "+"; b.setAttribute("aria-pressed", on); } });
+}
+function drawRev(){
+  const c = S.cp, m = cpM(), it = c.it; if (!it.length){ closeSheet(); return; } const y = $("#sheet .brv") ? $("#sheet .sheet").scrollTop : 0, nm = $("#bnm"); if (nm) c.n = nm.value.trim() === autoName(it.map(x => x.k)) ? "" : nm.value.trim().slice(0, 40);
+  openSheet(`<div class="brv m${m}"><div><h3>${esc(cpName())}</h3><p class="small muted">≈ ${ownMin(it, m)} хв, ${ownUnits(it, m).reduce((a, u) => a + u.n, 0)} підх. Порядок, підходи й вагу можна змінити.</p></div>
+    <div class="seg two">${["S", "V"].map(q => `<button type="button" data-act="bmode" data-v="${q}" aria-pressed="${m === q}">${esc(MODE(q).short)}</button>`).join("")}</div>
+    ${it.map((x, i) => { const e = exOf(x.k), w = kgOf(x, m); return `<div class="bit"><div class="bih">${thumb(x.k)}<b>${esc(e.name)}</b><span><button class="ib" type="button" data-act="bup" data-i="${i}" aria-label="Вище: ${esc(e.name)}"${i ? "" : " disabled"}>↑</button><button class="ib" type="button" data-act="bdel" data-i="${i}" aria-label="Прибрати: ${esc(e.name)}">✕</button></span></div>
+      <div class="bst${w ? "" : " one"}"><div><button type="button" data-act="bset" data-i="${i}" data-v="-1" aria-label="Менше підходів">−</button><span>${esc(ownTxt(x, m))}</span><button type="button" data-act="bset" data-i="${i}" data-v="1" aria-label="Більше підходів">+</button></div>${w ? `<div><button type="button" data-act="bkg" data-i="${i}" data-v="-1" aria-label="Менша вага">−</button><button type="button" class="bv" data-act="bkgp" data-i="${i}">${fmt(w)} кг</button><button type="button" data-act="bkg" data-i="${i}" data-v="1" aria-label="Більша вага">+</button></div>` : ""}</div></div>`; }).join("")}
+    <div class="field"><label for="bnm">Назва</label><div class="inl"><input id="bnm" type="text" maxlength="40" value="${esc(cpName())}"><button class="btn sm" type="button" data-act="bsave">У мої тренування</button></div></div>
+    ${c.day ? `<button class="btn primary big" type="button" data-act="bday">Зберегти в план на ${dayTxt(c.day)}</button>${!c.day.off && c.day.i === tdi() ? `<button class="btn" type="button" data-act="bgo">Почати зараз</button>` : ""}` : c.now ? `<button class="btn primary big" type="button" data-act="bgo">Почати тренування</button><button class="btn" type="button" data-act="bplan">Зберегти в план</button>` : `<button class="btn primary big" type="button" data-act="bplan">Зберегти в план</button><button class="btn" type="button" data-act="bgo">Почати зараз</button>`}</div>`);
+  const s = $("#sheet .sheet"); if (s) s.scrollTop = y;
+}
+const bNm = () => { const e = $("#bnm"), a = autoName(S.cp.it.map(x => x.k)); if (e) S.cp.n = !e.value.trim() || e.value.trim() === a ? "" : e.value.trim().slice(0, 40); return S.cp.n || a; };
+const cpDef = () => { const d = {n:bNm(), m:cpM(), it:S.cp.it.map(x => Object.assign({}, x))}; if (S.cp.g) d.g = S.cp.g; return d; };
+/* якщо нічого не змінено, беремо те саме тренування, щоб журнал бачив у ньому одне й те саме */
+async function cpCommit(){ const d = cpDef(), sg = q => JSON.stringify([q.n, q.it.map(x => [x.k, x.s || 0, x.w || 0])]), same = Object.keys(S.own || {}).find(k => sg(S.own[k]) === sg(d)); return same || await ownPut(d); }
+const cpClear = () => { S.cp = null; cpSave(); };
+function openReady(w, m){ S.pd = pauseDays(); const td = (S.recov || {})[todayKey()] || {}, sore = {}; for (const g in td) if (td[g]) sore[g] = td[g]; S.rd = {w, m, sleep:null, stress:null, energy:null, pain:null, sore, days:S.pd, limit:S.settings.limit || 0}; drawReady(); }
+
+/* ---------- тиждень ---------- */
+const mon = off => dayAdd(weekStart(Date.now()), off * 7), tdi = () => (new Date().getDay() + 6) % 7, goalN = () => Math.max(1, S.settings.goal || 2);
+const dayTxt = d => DA[d.i] + (d.off ? ", " + new Date(dayAdd(mon(d.off), d.i)).toLocaleDateString("uk-UA", {day:"numeric", month:"long"}) : "");
+function weekRaw(off){ const W = S.week || {}, r = (W.wk || {})[dkey(mon(off))], src = r ? r.d : off >= 0 && W.rep !== false ? W.tpl : null, o = []; for (let i = 0; i < 7; i++) o.push(src && src[i] ? Object.assign({}, src[i]) : null); return o; }
+/* ch — що змінилося: лише це переходить у щотижневий зразок */
+async function weekPut(off, d, ch, extra){
+  const W = Object.assign({}, S.week), wk = Object.assign({}, W.wk), pack = a => { const o = {}; a.forEach((x, i) => { if (x) o[i] = x; }); return o; }; if (d){ wk[dkey(mon(off))] = {d:pack(d)}; if (ch && W.rep !== false){ const t = Object.assign({}, W.tpl); for (const i in ch){ if (ch[i]) t[i] = ch[i]; else delete t[i]; } W.tpl = t; } }
+  const lim = dkey(dayAdd(mon(0), -35)); for (const k in wk) if (k < lim) delete wk[k]; W.wk = wk; Object.assign(W, extra); S.week = W; S.rev++; return saveDoc("overrides/week", W);
+}
+const known = e => e && (e.x || e.mg || (isOwn(e.w) ? (S.own || {})[e.w] : (P().workouts || {})[e.w]));
+const nameE = e => e.mg ? MG[e.mg] : wkName(e.w), accE = e => e.mg || WK(e.w).accent;
+function prefDays(n){ const c = [0, 0, 0, 0, 0, 0, 0], l = done().slice(0, 12); l.forEach(s => { c[(new Date(s.startedAt).getDay() + 6) % 7]++; }); if (l.length >= 6){ const t = c.map((x, i) => [x, i]).filter(x => x[0] > 1).sort((a, b) => b[0] - a[0]).slice(0, n).map(x => x[1]); if (t.length === n) return t.sort((a, b) => a - b); } return ({1:[2], 2:[0, 3], 3:[0, 2, 4], 4:[0, 1, 3, 4]})[Math.min(4, n)]; }
+/* сім днів: зроблене, заплановане людиною і те, що ставить журнал із черги */
+function cells(off){ return memo("wk" + off, () => {
+  const raw = weekRaw(off), t0 = dayAdd(Date.now(), 0), D = done(), out = raw.map((e, i) => {
+    const t = dayAdd(mon(off), i), s = D.find(x => dayAdd(x.startedAt, 0) === t); if (s) return {i, t, done:1, s, w:s.w, name:wkName(s.w), a:WK(s.w).accent};
+    if (!known(e)) return null; if (e.x) return {i, t, rest:1}; const late = t < t0;
+    return {i, t, e, w:e.w, mg:e.mg, name:nameE(e), a:accE(e), sk:e.sk, late, miss:late && !e.sk && t + DAY > (e.at || 0) && !D.some(x => x.startedAt > t && (e.mg ? WK(x.w).accent === e.mg : x.w === e.w))}; });
+  if (isSelf()) return out;
+  const c0 = off ? cells(0).filter(x => x && x.auto).length : 0, from = off ? 0 : tdi(), busy = out.filter(x => x && !x.rest && (x.done || !x.late)).length; let need = goalN() - busy; const pick = [], free = i => i >= from && !out[i] && !pick.includes(i);
+  prefDays(goalN()).forEach(i => { if (need > 0 && free(i)){ pick.push(i); need--; } });
+  while (need > 0){ const occ = out.map((x, i) => x && !x.rest && (x.done || !x.late) ? i : -1).filter(i => i >= 0).concat(pick), c = [0, 1, 2, 3, 4, 5, 6].filter(free).map(i => [i, Math.min.apply(null, occ.map(j => Math.abs(i - j)).concat(9))]).filter(x => x[1] > 1).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]; if (!c) break; pick.push(c[0]); need--; }
+  const plan = out.filter(x => x && x.e && !x.late).map(x => x.w), q = queue().filter(x => !plan.includes(x.w)); pick.sort((a, b) => a - b).forEach((i, j) => { const n = q.length ? q[(c0 + j) % q.length] : null; if (n) out[i] = {i, t:dayAdd(mon(off), i), auto:1, w:n.w, name:wkName(n.w), a:WK(n.w).accent}; });
+  return out; }); }
+const todayCell = () => { const c = cells(0)[tdi()]; return c && c.e ? c : null; };
+const entOf = c => c.e ? Object.assign({}, c.e, {sk:undefined}) : {w:c.w, at:Date.now()}, clean = e => { const o = {}; for (const k in e) if (e[k] !== undefined) o[k] = e[k]; return o; };
+async function moveDay(off, a, b){
+  const C = cells(off), d = weekRaw(off), x = C[a], y = C[b], from = off ? 0 : tdi(); if (a === b || !x || x.done || x.rest || b < from || (y && y.done)) return;
+  const late = x.late; d[b] = clean(entOf(x)); d[a] = late ? null : y && !y.rest ? clean(entOf(y)) : isSelf() ? null : {x:1};
+  await weekPut(off, d, late ? null : {[a]:d[a], [b]:d[b]}); toast(!late && y && !y.rest ? DN[a] + " і " + DN[b] + " помінялися місцями" : "Перенесено на " + DA[b]);
+}
+async function putDay(day, e, once){ const d = weekRaw(day.off); d[day.i] = e; return weekPut(day.off, d, once ? null : {[day.i]:e}); }
+const missCell = () => cells(0).find(c => c && c.miss) || null;
+const freeDay = () => { const C = cells(0); for (let i = tdi(); i < 7; i++) if (!C[i] || C[i].auto || C[i].rest) return i; return -1; };
+function missTip(){ const c = missCell(); if (!c) return ""; const f = freeDay(); return `<div class="btip span2"><p>${DI[c.i]} не вийшло, нічого страшного. ${f < 0 ? `«${esc(c.name)}» можна пропустити.` : `Перенести «${esc(c.name)}» на ${f === tdi() ? "сьогодні" : DA[f]}?`}</p><div class="row">${f < 0 ? "" : `<button class="btn sm primary" type="button" data-act="wmiss" data-a="${c.i}" data-b="${f}">Перенести</button>`}<button class="btn sm" type="button" data-act="wskip" data-a="${c.i}">Пропустити</button></div></div>`; }
+function weekCard(){
+  const off = S.wo || 0, C = cells(off), td = off ? -1 : tdi(), self = isSelf(), vol = off ? {} : weekVolume(mon(0)).v, add = {}, k = goalN() / 2;
+  C.forEach(c => { if (!c || c.done || c.late || !c.w) return; const m = modeOf(c.w); planUnits(c.w, m, "full").us.forEach(u => { const g = vgOf(u.k); if (g) add[g] = (add[g] || 0) + u.n; }); });
+  const near = C.findIndex((c, i) => c && C[i + 1] && c.a && c.a === C[i + 1].a && c.a !== "abs" && !C[i + 1].done && !c.late && !c.sk), rows = VG.map(([g, n, a]) => ({n, v:(vol[g] || 0) + (add[g] || 0), a:Math.max(1, Math.round(a * k))})), M = Math.max(12, ...rows.map(r => Math.max(r.v, r.a + 3)));
+  const sub = c => { if (c.done) return "Зроблено"; if (c.sk) return "Пропущено"; if (c.mg) return c.late ? "Не вийшло" : "Вправи добереш пізніше"; if (c.late) return c.miss ? "Не вийшло" : "Зроблено іншого дня"; const u = planUnits(c.w, modeOf(c.w), "full").us; return `≈ ${unitsMin(u)} хв · ${nEx(u.length)}`; };
+  return `${off ? "" : missTip()}<section class="card span2 wkc"><h3>План на тиждень</h3><div class="seg two"><button type="button" data-act="woff" data-v="0" aria-pressed="${!off}">Цей тиждень</button><button type="button" data-act="woff" data-v="1" aria-pressed="${!!off}">Наступний</button></div>
+    <p class="small muted">${self ? "Торкнись дня, щоб додати тренування. " : "Дні розставив журнал. Прийдеш іншого дня, і план посунеться сам. "}Щоб перенести, тягни за крапки.</p>
+    <div class="wdays">${C.map((c, i) => { const past = i < td, e = !c || c.rest, mv = c && !e && !c.done && !c.sk && !past; return `<div class="wd${i === td ? " td" : ""}" data-wd="${i}"><div class="wdn"><b>${DN[i]}</b><span>${new Date(dayAdd(mon(off), i)).getDate()}</span></div>${e ? `<button type="button" class="wsl e" data-act="wday" data-i="${i}"${past ? " disabled" : ""}><span>${past || c ? "Відпочинок" : "+ Додати тренування"}</span></button>` : `<button type="button" class="wsl${c.done ? " ok" : c.miss ? " ms" : c.mg ? " g" : ""}" data-act="wday" data-i="${i}"><b>${esc(c.name)}</b><span>${sub(c)}</span></button>`}${mv ? `<button type="button" class="wh" data-wh="${i}" aria-label="Перенести: ${esc(c.name)}, ${DN[i]}">⠿</button>` : "<i></i>"}</div>`; }).join("")}</div>
+    ${near >= 0 ? `<div class="btip"><p>${DN[near]} і ${DN[near + 1]}: ${MG[C[near].a].toLowerCase()} два дні поспіль. Краще лишити хоча б день між ними.</p></div>` : ""}
+    <div class="sw"><span>Повторювати щотижня<br><span class="tiny muted">Твої зміни перейдуть і на наступний тиждень</span></span><button class="switch" role="switch" aria-checked="${(S.week || {}).rep !== false}" aria-label="Повторювати щотижня" data-act="wrep" type="button"><i></i></button></div>
+    <details><summary class="small">Навантаження за тиждень</summary><div class="wvol">${rows.map(r => `<div><span>${r.n}</span><span class="wbr"><i style="width:${r.v / M * 100}%${r.v < r.a ? ";background:var(--gold)" : ""}"></i><u style="left:${r.a / M * 100}%"></u></span><b${r.v < r.a ? ' style="color:var(--gold)"' : ""}>${r.v}</b></div>`).join("")}</div><p class="tiny muted">Зроблені й заплановані підходи. Риска показує, скільки варто набрати, жовте означає, що поки замало.</p></details></section>`;
+}
+function daySheet(i){
+  const off = S.wo || 0, c = cells(off)[i], day = {off, i}; S.wdy = day;
+  if (c && c.done){ openSess(c.s.id); return; }
+  const T = DN[i] + ", " + new Date(dayAdd(mon(off), i)).toLocaleDateString("uk-UA", {day:"numeric", month:"long"});
+  if (!c || c.rest) return openSheet(`<h3>${T}</h3><div class="opt">${isSelf() ? "" : queue().map(q => `<button type="button" data-act="wset" data-w="${esc(q.w)}"><b>${esc(wkName(q.w))}</b><span>З програми, ${esc(q.why)}</span></button>`).join("")}<button type="button" data-act="wnew"><b>Скласти вправи</b><span>Відкриється конструктор</span></button><button type="button" data-act="wmus"><b>Лише м'язи</b><span>Вправи добереш пізніше або вже в залі</span></button><button type="button" data-act="wprop"><b>Запропонуй мені</b><span>Те, чого найдовше не було</span></button>${savedOwn().map(w => `<button type="button" data-act="wset" data-w="${esc(w)}"><b>${esc(S.own[w].n)}</b><span>Моє тренування, ≈ ${ownMin(S.own[w].it, S.own[w].m || "V")} хв</span></button>`).join("")}</div>`);
+  const m = c.w ? modeOf(c.w) : "V", us = c.w ? planUnits(c.w, m, "full").us : [], C = cells(off), from = off ? 0 : tdi(), late = i < from;
+  openSheet(`<div><div class="eyebrow">${T}${c.auto ? " · поставив журнал" : ""}</div><h3>${esc(c.name)}</h3></div>${us.length ? `<ul class="ulist">${us.map(u => { const x = ownItem(c.w, u.k) || {k:u.k}; return `<li>${thumb(u.k)}<span><b>${esc(exOf(u.k).name)}</b><span>${u.n} × ${rng(presc(exOf(u.k), m))}${isTime(exOf(u.k)) ? " с" : ""} · ${esc(kgTxt(x, m))}</span></span></li>`; }).join("")}</ul>` : `<p class="muted">Вправи ще не обрано.</p>`}
+    ${late ? "" : `${!off && i === tdi() && c.w ? `<button class="btn primary big" type="button" data-act="ready" data-w="${esc(c.w)}" data-m="${m}">Почати тренування</button><button class="btn" type="button" data-act="wedit">Змінити вправи</button>` : `<button class="btn primary big" type="button" data-act="wedit">${c.mg ? "Дібрати вправи" : "Змінити вправи"}</button>`}${c.mg ? `<button class="btn" type="button" data-act="wfill">Добери за мене</button>` : ""}`}
+    <p class="small muted">Перенести на</p><div class="wdg">${DN.map((n, j) => `<button type="button" data-act="wmv" data-a="${i}" data-b="${j}"${j === i || j < from || (C[j] && C[j].done) ? " disabled" : ""}>${n}</button>`).join("")}</div>${late ? "" : `<button class="lnk" type="button" data-act="wrm">Прибрати з плану</button>`}`);
+}
+function planSheet(){ const l = []; [0, 1].forEach(off => cells(off).forEach((c, i) => { if (off || i >= tdi()) l.push([off, i, c]); })); openSheet(`<h3>На який день?</h3><div class="opt">${l.slice(0, 9).map(([off, i, c]) => { const no = c && c.done; return `<button type="button" data-act="bput" data-off="${off}" data-i="${i}"${no ? " disabled" : ""}><b>${DN[i]}, ${esc(new Date(dayAdd(mon(off), i)).toLocaleDateString("uk-UA", {day:"numeric", month:"long"}))}${!off && i === tdi() ? ", сьогодні" : ""}</b><span>${no ? "Сьогодні вже зроблено" : c && c.e ? "Замість «" + esc(c.name) + "»" : "Вільно"}</span></button>`; }).join("")}</div>`); }
+
+/* ---------- головна для тих, хто складає сам ---------- */
+function ownCurGuess(){ const n = done().length, o = S.og && S.og.n === n ? S.og : (S.og = {n, skip:0}); return guessOwn(hist(), o); }
+const ownSavedCard = () => { const l = savedOwn(); return l.length ? `<section class="card span2"><h3>Мої тренування</h3>${l.map(w => { const d = S.own[w]; return `<div class="brow">${thumb((d.it[0] || {}).k)}<div class="bnm"><b>${esc(d.n)}</b><span>≈ ${ownMin(d.it, d.m || "V")} хв · ${nEx(d.it.length)}</span></div><button class="ib" type="button" data-act="osheet" data-w="${esc(w)}" aria-label="Відкрити: ${esc(d.n)}">›</button></div>`; }).join("")}</section>` : ""; };
+const mgCard = tp => `<section class="card span2 dt mission mV"><div><div class="eyebrow">План на сьогодні</div><h2>${MG[tp.mg]}</h2><p class="small muted">Лишилося обрати вправи.</p></div><button class="btn primary big" type="button" data-act="wtoday">Дібрати вправи</button><button class="btn" type="button" data-act="wtfill">Добери за мене</button></section>`;
+function ownHome(tp){
+  const H = hist(), n = H.length, k = knowOwn(), g = n ? ownCurGuess() : null, c = 2 * Math.PI * 40, nod = n < 3 || !k.n, goal = n < 3 ? 3 : 6, frac = nod ? Math.min(1, n / goal) : k.pct / 100;
+  let h = `<section class="card span2 kn3"><div class="knr"><svg viewBox="0 0 92 92" width="84" height="84" aria-hidden="true"><circle cx="46" cy="46" r="40" fill="none" stroke="var(--s3)" stroke-width="9"/>${frac ? `<circle cx="46" cy="46" r="40" fill="none" stroke="var(--cool)" stroke-width="9" stroke-linecap="round" stroke-dasharray="${c * frac} ${c}" transform="rotate(-90 46 46)"/>` : ""}</svg><b>${nod ? n + "/" + Math.max(goal, n) : k.pct + "%"}</b></div><div><h3>${nod ? "Знайомимось" : "Знаю твій смак"}</h3><p class="small muted">${!n ? "Склади перше тренування. Після третього почну підказувати." : n < 3 ? "Ще " + nTr(3 - n) + ", і почну підказувати вправи." : `${k.n ? `Коли знаю, які м'язи сьогодні, вгадую ${k.hit} із ${k.all} твоїх вправ.` : "Уже підказую вправи. Точність покажу, коли м'язи повторяться."}${n < 6 ? " Ще " + nTr(6 - n) + ", і запропоную готове тренування." : ""}`}</p></div></section>`;
+  if (tp && tp.w) return h + `<section class="card span2"><button class="btn" type="button" data-act="bnew">Скласти інше тренування</button></section>` + ownSavedCard();
+  if (tp && tp.mg) h += mgCard(tp);
+  else if (n >= 6 && g){ const m = modeFor(g.a), it = g.ks.map(k => ({k}));
+    h += `<section class="card mission span2 m${m}"><div class="stage">${stage3(g.ks[0])}</div><div><div class="eyebrow">Схоже, сьогодні. Востаннє ${g.ago < 1 ? "сьогодні" : g.ago < 2 ? "вчора" : nDays(g.ago) + " тому"}</div><h2>${esc(autoName(g.ks))}</h2><div class="row"><span class="pill ${m}">${esc(MODE(m).short)}</span><span class="chip">≈ ${ownMin(it, m)} хв</span><span class="chip">${nEx(g.ks.length)}</span></div></div>
+      <div class="wide">${it.map(x => `<button class="exrow" data-act="ex" data-k="${esc(x.k)}" type="button">${thumb(x.k)}<span><b>${esc(exOf(x.k).name)}</b><span class="owhy">${esc(g.why[x.k])}</span></span><span class="t">${ownN(x, m)} × ${rng(presc(exOf(x.k), m))}${kgOf(x, m) ? "<br>" + fmt(kgOf(x, m)) + " кг" : ""}</span></button>`).join("")}</div>
+      <button class="btn primary big wide" type="button" data-act="ogo">Почати тренування</button><div class="grid2 wide"><button class="btn" type="button" data-act="oedit">Змінити</button><button class="btn" type="button" data-act="bnew">Скласти з нуля</button></div><button class="lnk wide" type="button" data-act="onot">Не те, що хочу</button></section>`; }
+  else { h += `<section class="card span2 dt mission mS"><div><h2>${n ? "Тренування № " + (done().length + 1) : "Перше тренування"}</h2><p class="small muted">${n ? "Склади нове або візьми минуле за основу." : "Обери 4–7 вправ із бази. Підходи, повторення й вагу поставлю сам, а ти зміниш, якщо треба."}</p></div><button class="btn primary big" type="button" data-act="bnew">Скласти тренування</button>${n ? `<button class="btn" type="button" data-act="blast">Повторити минуле</button>` : ""}</section>`;
+    if (n >= 3 && g) h += `<section class="card span2"><h3>Підказка: сьогодні ${MG[g.a].toLowerCase()}?</h3><p class="small muted" style="margin:4px 0 6px">Востаннє ${g.ago < 1 ? "було сьогодні" : g.ago < 2 ? "було вчора" : "було " + nDays(g.ago) + " тому"}. Почни з однієї з цих вправ, решту добереш ${gg("сам", "сама")}.</p>${g.ks.slice(0, 3).map(k => `<div class="brow"><button type="button" class="bth" data-act="ex" data-k="${esc(k)}" aria-label="Техніка: ${esc(exOf(k).name)}">${thumb(k)}</button><button type="button" class="bnm" data-act="ex" data-k="${esc(k)}"><b>${esc(exOf(k).name)}</b><span class="owhy">${esc(g.why[k])}</span></button><button class="badd" type="button" data-act="bfrom" data-k="${esc(k)}" aria-label="Почати з: ${esc(exOf(k).name)}">+</button></div>`).join("")}</section>`; }
+  return h + ownSavedCard();
+}
+/* ---------- події ---------- */
+async function act5(act, b){
+  const d = b.dataset, k = d.k, v = d.v, i = +d.i, c = S.cp, gd = () => ownCurGuess();
+  switch (act){
+    case "bnew": openBuild({now:1}); return true;
+    case "bback": closeSheet(); if (c && c.day) location.hash = "#plan"; else location.hash = "#today"; return true;
+    case "badd": { if (S.view !== "build"){ return true; } const j = c.it.findIndex(x => x.k === k); if (j >= 0) c.it.splice(j, 1); else c.it.push({k}); if (!$("#sheet").hidden) closeSheet(); buzz(8); bSync(); return true; }
+    case "bhide": S.bq.hide.gap = 1; bSync(); return true;
+    case "bgrp": S.bq.g = v || null; bSync(true); return true;
+    case "bfrom": openBuild({now:1, it:[{k}]}); return true;
+    case "blast": { const s = done()[0]; if (!s) return true; const it = itemsOfSess(s); if (S.view === "build"){ c.it = it; bSync(); } else openBuild({now:1, it}); toast("Узяв минуле тренування. Можна змінити"); return true; }
+    case "bguess": { const g = guessOwn(hist(), {avoid:c.day ? weekAcc(c.day) : {}}), ks = g ? g.ks : fillFor("legs"); c.it = ks.map(k => ({k})); c.g = ks; bSync(); toast("Можна змінити що завгодно"); return true; }
+    case "brev": drawRev(); return true;
+    case "bmode": c.m = v; drawRev(); bSync(true); return true;
+    case "bup": bNm(); [c.it[i - 1], c.it[i]] = [c.it[i], c.it[i - 1]]; drawRev(); bSync(); return true;
+    case "bdel": bNm(); c.it.splice(i, 1); drawRev(); bSync(); return true;
+    case "bset": { const x = c.it[i]; x.s = Math.max(1, Math.min(6, ownN(x, cpM()) + +v)); drawRev(); bSync(); return true; }
+    case "bkg": { const x = c.it[i], st = stepOf(x.k), w = kgOf(x, cpM()); x.w = Math.max(barOf(x.k) || st, Math.round((w + v * st) * 100) / 100); x.at = Date.now(); drawRev(); cpSave(); return true; }
+    case "bkgp": { const x = c.it[i]; bNm(); openPad({title:exOf(x.k).name + ", кг", unit:"кг", dec:true, step:stepOf(x.k), val:kgOf(x, cpM()), set:w => { if (w > 0){ x.w = Math.min(500, w); x.at = Date.now(); cpSave(); } drawRev(); }}); return true; }
+    case "bsave": { const q = Object.assign(cpDef(), {sv:1}), old = savedOwn().find(w => S.own[w].n === q.n); if (await ownPut(q, old)) toast("Збережено в «Мої тренування»"); return true; }
+    case "bday": { const w = await cpCommit(); if (w && await putDay(c.day, {w, at:Date.now()})){ const t = dayTxt(c.day); S.wo = c.day.off; cpClear(); closeSheet(); location.hash = "#plan"; toast("Збережено в план на " + t); } return true; }
+    case "bplan": bNm(); cpSave(); planSheet(); return true;
+    case "bput": { c.day = {off:+d.off, i}; return act5("bday", b); }
+    case "bgo": { if (S.work){ toast("Спершу заверши розпочате тренування"); return true; } const w = await cpCommit(); if (w){ const m = cpM(); closeSheet(); openReady(w, m); } return true; }
+    case "ogo": { if (S.work){ toast("Спершу заверши розпочате тренування"); return true; } const g = gd(); S.cp = {it:g.ks.map(k => ({k})), n:"", m:modeFor(g.a), g:g.ks}; const w = await cpCommit(), m = S.cp.m; cpClear(); if (w) openReady(w, m); return true; }
+    case "oedit": { const g = gd(); openBuild({now:1, it:g.ks.map(k => ({k})), g:g.ks}); return true; }
+    case "onot": openSheet(`<h3>Що змінити?</h3><div class="opt">${[["m", "Інші м'язи", "Наступне, чого давно не було"], ["s", "Коротше", "Приберу дві останні вправи"], ["e", "Інші вправи", "Ті самі м'язи, але щось нове"]].map(x => `<button type="button" data-act="oalt" data-v="${x[0]}"><b>${x[1]}</b><span>${x[2]}</span></button>`).join("")}</div>`); return true;
+    case "oalt": gd(); if (v === "m"){ S.og.skip++; S.og.alt = 0; S.og.short = 0; } else if (v === "s") S.og.short = 1; else S.og.alt = 1; closeSheet(); keep(); return true;
+    case "osheet": { const w = d.w, q = S.own[w], m = modeOf(w); openSheet(`<h3>${esc(q.n)}</h3><ul class="ulist">${q.it.map(x => `<li>${thumb(x.k)}<span><b>${esc(exOf(x.k).name)}</b><span>${esc(ownTxt(x, m))} · ${esc(kgTxt(x, m))}</span></span></li>`).join("")}</ul><button class="btn primary big" type="button" data-act="ready" data-w="${esc(w)}" data-m="${m}">Почати тренування</button><div class="grid2"><button class="btn" type="button" data-act="oopen" data-w="${esc(w)}">Змінити</button><button class="btn" type="button" data-act="oplan" data-w="${esc(w)}">Зберегти в план</button></div><button class="lnk" type="button" data-act="odel" data-w="${esc(w)}">Прибрати з моїх</button>`); return true; }
+    case "oopen": openBuild({now:1, it:itemsOf(d.w), n:S.own[d.w].n}); return true;
+    case "oplan": S.cp = {it:itemsOf(d.w), n:S.own[d.w].n, m:S.own[d.w].m}; planSheet(); return true;
+    case "odel": { const o = Object.assign({}, S.own[d.w]); delete o.sv; if (await ownPut(o, d.w)){ closeSheet(); keep(); toast("Прибрано"); } return true; }
+    case "woff": S.wo = +v; keep(); return true;
+    case "wrep": { const on = (S.week || {}).rep === false, x = {rep:on}; if (on){ const t = {}; weekRaw(0).forEach((e, j) => { if (e) t[j] = e; }); x.tpl = t; } await weekPut(0, null, null, x); keep(); return true; }
+    case "wday": daySheet(i); return true;
+    case "wset": if (await putDay(S.wdy, {w:d.w, at:Date.now()})){ closeSheet(); keep(); toast("Збережено в план на " + dayTxt(S.wdy)); } return true;
+    case "wnew": openBuild({day:S.wdy}); return true;
+    case "wmus": openSheet(`<h3>Які м'язи?</h3><div class="opt two">${GROUPS.map(g => `<button type="button" data-act="wmg" data-v="${g}"><b>${MG[g]}</b></button>`).join("")}</div>`); return true;
+    case "wmg": if (await putDay(S.wdy, {mg:v, at:Date.now()})){ closeSheet(); keep(); toast("Збережено в план на " + dayTxt(S.wdy)); } return true;
+    case "wprop": { const av = weekAcc(S.wdy); let e = null; if (!isSelf()){ const q = queue().find(q => !av[WK(q.w).accent]) || queue()[0]; e = {w:q.w, at:Date.now()}; } else { const g = hist().length >= 3 ? guessOwn(hist(), {avoid:av}) : null, ks = g && !av[g.a] ? g.ks : fillFor(["legs", "back", "chest", "shoulders"].find(x => !av[x]) || "legs"), w = await ownPut({n:autoName(ks), m:modeFor(domOf(ks.map(k => [k, 3]))), it:ks.map(k => ({k})), g:ks}); if (w) e = {w, at:Date.now()}; } if (e && await putDay(S.wdy, e)){ closeSheet(); keep(); toast("Обрав: " + nameE(e).toLowerCase()); } return true; }
+    case "wedit": { const x = cells(S.wdy.off)[S.wdy.i]; if (x.mg) openBuild({day:S.wdy}, {legs:"quads", shoulders:"delts", arms:"biceps"}[x.mg] || x.mg); else openBuild({day:S.wdy, it:itemsOf(x.w, modeOf(x.w)), n:wkName(x.w), m:modeOf(x.w)}); return true; }
+    case "wfill": case "wtfill": { const day = act === "wfill" ? S.wdy : {off:0, i:tdi()}, x = cells(day.off)[day.i], ks = fillFor(x.mg), w = await ownPut({n:MG[x.mg], m:modeFor(x.mg), it:ks.map(k => ({k})), g:ks}); if (w && await putDay(day, {w, at:Date.now()}, true)){ closeSheet(); keep(); toast("Вправи дібрано. Їх можна змінити"); } return true; }
+    case "wtoday": { const x = todayCell(); openBuild({day:{off:0, i:tdi()}, now:1}, {legs:"quads", shoulders:"delts", arms:"biceps"}[x.mg] || x.mg); return true; }
+    case "wmv": case "wmiss": closeSheet(); await moveDay(act === "wmiss" ? 0 : S.wdy.off, +d.a, +d.b); keep(); return true;
+    case "wskip": { const q = weekRaw(0); if (q[+d.a]) q[+d.a].sk = 1; await weekPut(0, q); keep(); return true; }
+    case "wrm": await putDay(S.wdy, isSelf() ? null : {x:1}); closeSheet(); keep(); toast("Прибрано з плану"); return true;
+    case "way": { const p = Object.assign({}, S.profile, {way:v}); if (await saveDoc("profile/main", p)){ S.profile = p; S.rev++; keep(); toast(v === "self" ? "Далі складаєш " + gg("сам", "сама") : "Далі програму складає журнал"); } return true; }
+    case "bbody": return true;
+  }
+  return false;
+}
+const weekAcc = day => { const o = {}; cells(day.off).forEach((c, i) => { if (c && !c.rest && i !== day.i && c.a && !c.late) o[c.a] = 1; }); return o; };
+document.addEventListener("click", ev => { const b = ev.target.closest('[data-act="bbody"]'); if (!b || !ev.detail) return; const r = b.getBoundingClientRect(), g = gHit(+b.dataset.v, Math.round((ev.clientX - r.left) / r.width * 300), Math.round((ev.clientY - r.top) / r.height * 560)); if (!g){ toast("Торкнись самого м'яза"); return; } S.bq.g = S.bq.g === g ? null : g; bSync(true); const c = document.querySelector('#bChips [aria-pressed="true"]'); if (c) c.parentNode.scrollLeft = c.offsetLeft - 60; toast(S.bq.g ? (P().groups || {})[g] : "Усі вправи"); });
+document.addEventListener("input", ev => { if (ev.target.id === "bq"){ S.bq.q = ev.target.value; $("#bLs").innerHTML = bList(); } });
+/* перетягування днів */
+let wdr = null;
+document.addEventListener("pointerdown", e => { const h = e.target.closest("[data-wh]"); if (!h || e.button) return; e.preventDefault(); try { h.setPointerCapture(e.pointerId); } catch(x){} wdr = {a:+h.dataset.wh, b:null, m:0, y:e.clientY}; h.closest(".wd").classList.add("drag"); });
+document.addEventListener("pointermove", e => { if (!wdr) return; if (Math.abs(e.clientY - wdr.y) > 6) wdr.m = 1; if (e.clientY > innerHeight - 110) scrollBy(0, 12); else if (e.clientY < 90) scrollBy(0, -12); const p = document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest(".wd")).find(Boolean), from = S.wo ? 0 : tdi(); document.querySelectorAll(".wd.over").forEach(x => x.classList.remove("over")); wdr.b = null; if (p){ const i = +p.dataset.wd, c = cells(S.wo || 0)[i]; if (i >= from && i !== wdr.a && !(c && c.done)){ p.classList.add("over"); wdr.b = i; } } });
+document.addEventListener("pointerup", async () => { if (!wdr) return; const d = wdr; wdr = null; document.querySelectorAll(".wd.over,.wd.drag").forEach(x => x.classList.remove("over", "drag")); if (d.b != null){ await moveDay(S.wo || 0, d.a, d.b); keep(); } else if (!d.m) daySheet(d.a); });
+document.addEventListener("pointercancel", () => { if (wdr){ wdr = null; document.querySelectorAll(".wd.over,.wd.drag").forEach(x => x.classList.remove("over", "drag")); } });
 
 function start(data){ if (data && data.work && !S.work){ S.work = data.work; S.inW = !!data.inW; S.cur = data.cur == null ? null : data.cur; } init(); }
 start({});

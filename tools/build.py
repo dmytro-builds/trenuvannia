@@ -4,7 +4,7 @@ import girl as G;from fem import fem
 SRC='/home/claude/pub';OUT='/home/claude/trenuvannia'
 VER='2.0'
 w=lambda p,t:(os.makedirs(os.path.dirname(f'{OUT}/{p}') or OUT,exist_ok=True),open(f'{OUT}/{p}','w').write(t))
-app=open(f'{SRC}/src.js').read()
+app=open(f'{SRC}/src.js').read().replace('/*OWN*/',open(f'{SRC}/own.js').read());assert 'function weekCard' in app
 w('app.js',app)
 w('app-f.js',fem(app))
 if os.path.exists(f'{SRC}/data1.js'): d=open(f'{SRC}/data1.js').read()
@@ -42,8 +42,8 @@ shutil.rmtree(f'{OUT}/3d',ignore_errors=True);os.makedirs(f'{OUT}/3d')
 for f in sorted(glob.glob('/home/claude/pub3d/*.js')):
     t=open(f).read();b=os.path.basename(f);t=re.sub(r"from\s*(['\"])three\1","from './three.module.js'",t);assert "'three'" not in t or b.startswith('three'),b
     open(f'{OUT}/3d/{b}','w').write(t)
-shutil.rmtree(f'{OUT}/t',ignore_errors=True);shutil.copytree('/home/claude/v2/app/t',f'{OUT}/t');shutil.copy(f'{SRC}/tm/_w.webp',f'{OUT}/t/_w.webp')
-shutil.rmtree(f'{OUT}/tf',ignore_errors=True);shutil.copytree(f'{SRC}/tf',f'{OUT}/tf')
+shutil.rmtree(f'{OUT}/t',ignore_errors=True);shutil.copytree('/home/claude/v2/app/t',f'{OUT}/t');shutil.copy(f'{SRC}/tm/_w.webp',f'{OUT}/t/_w.webp');shutil.copy('/home/claude/mk/site/body-m.webp',f'{OUT}/t/_g.webp')
+shutil.rmtree(f'{OUT}/tf',ignore_errors=True);shutil.copytree(f'{SRC}/tf',f'{OUT}/tf');shutil.copy('/home/claude/mk/site/body-f.webp',f'{OUT}/tf/_g.webp')
 # сервіс-воркер: ядро ставиться одразу, 3D і картинки докладаються пізніше лише для обраної статі
 hs=lambda fs:hashlib.sha1(b''.join(open(f'{OUT}/{f}','rb').read() for f in fs)).hexdigest()[:10]
 core=['index.html','boot.js','store.js','data.js','app.js','app-f.js','style.css','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','t/_w.webp','tf/_w.webp']+sorted('fonts/'+os.path.basename(x) for x in glob.glob(f'{OUT}/fonts/*.woff2'))
